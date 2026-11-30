@@ -1,8 +1,8 @@
 """Order Flow's collector: the market file every minute, futures on demand.
 
 Ported from the standalone server (server/index.mjs). Each build reads every
-underlying's nearest live option chain (eight at a time) and writes one market
-file. In market hours it rebuilds every ``BUILD_EVERY_S`` and keeps each build's
+underlying's nearest live option chain (eight at a time per Upstox key) and writes one market
+file. In market hours it rebuilds every ``BUILD_EVERY_S`` divided by the key count and keeps each build's
 minute under ``backend/data/order_flow`` for the 15m and 1h windows. Outside
 them it rebuilds hourly.
 """
@@ -23,9 +23,10 @@ from .session import filter_live_expiries, ist_hhmm, is_market_session_time, lat
 logger = logging.getLogger(__name__)
 
 WORKERS = 8
-# Upstox's Standard APIs allow 2,000 calls per 30 minutes. One build is about 208 option-chain calls, so
-# rebuilding every minute used the whole allowance in about ten minutes. Every 4 minutes leaves room for
-# the futures reads and the rest of the lab.
+# Upstox's Standard APIs allow 2,000 calls per 30 minutes per token. One build is about 208 option-chain
+# calls, so rebuilding every minute used the whole allowance in about ten minutes. Every 4 minutes leaves
+# room for the futures reads and the rest of the lab. Both are per key: with two keys the calls are split
+# between them, so the build runs twice the workers and twice as often.
 BUILD_EVERY_S = 240
 FUTURES_KEEP_S = 60
 UNIVERSE_PATH = Path(__file__).with_name("underlyings.json")
@@ -45,6 +46,9 @@ class OrderFlowCollector:
         self.by_symbol = {u["symbol"]: u for u in universe}
         self.data_dir = data_dir
         self.scan_dir = data_dir / provider.id
+        self.keys = max(1, int(getattr(provider, "key_count", 1)))
+        self.workers = WORKERS * self.keys
+        self.build_every_s = BUILD_EVERY_S // self.keys
         self.ready = False
         self.building = False
         self.latest: dict[str, Any] | None = None
@@ -111,7 +115,7 @@ class OrderFlowCollector:
         ladders: dict[str, list[str]] = {}
         failed: list[str] = []
         errors: dict[str, int] = {}
-        semaphore = asyncio.Semaphore(WORKERS)
+        semaphore = asyncio.Semaphore(self.workers)
 
         async def read(u: dict[str, Any]) -> None:
             symbol = u["symbol"]
@@ -205,7 +209,8 @@ class OrderFlowCollector:
     # ── Schedule ───────────────────────────────────────────────────────────
 
     async def run(self) -> None:
-        """First build at once, then every BUILD_EVERY_S in market hours (a few seconds past the boundary), else hourly."""
+        """First build at once, then every build_every_s in market hours (a few seconds past the boundary), else hourly."""
+        logger.info("order flow collector: %d Upstox key(s), rebuild every %d s", self.keys, self.build_every_s)
         try:
             await self.build()
             self.ready = True
@@ -214,7 +219,7 @@ class OrderFlowCollector:
         while True:
             now = time.time()
             if is_market_session_time(now * 1000):
-                wait = BUILD_EVERY_S - (now % BUILD_EVERY_S) + 3
+                wait = self.build_every_s - (now % self.build_every_s) + 3
             else:
                 wait = 3600
             await asyncio.sleep(wait)
@@ -235,4 +240,6 @@ class OrderFlowCollector:
             "lastBuild": self.last_build and {"at": self.last_build["at"], "series": self.last_build["series"], "failed": self.last_build["failed"]},
             "lastError": self.last_error and {"at": self.last_error["at"], "message": self.last_error["message"]},
             "universe": len(self.universe),
+            "keys": self.keys,
+            "buildEverySeconds": self.build_every_s,
         }

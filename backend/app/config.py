@@ -198,6 +198,31 @@ def get_access_token(custom_token: str | None = None) -> str | None:
     return custom_token or os.getenv("UPSTOX_ACCESS_TOKEN")
 
 
+UPSTOX_TOKEN_VARS = ("UPSTOX_ACCESS_TOKEN", "UPSTOX_ACCESS_TOKEN_1")
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, "").strip() or default)
+    except ValueError:
+        return default
+
+
+def get_upstox_tokens() -> list[str]:
+    """The Upstox tokens REST calls are shared across: ``UPSTOX_KEYS`` (1 or 2) of them.
+
+    A requested key that is not set is skipped, so asking for 2 with one token set uses one.
+    """
+    wanted = max(1, min(_env_int("UPSTOX_KEYS", 1), len(UPSTOX_TOKEN_VARS)))
+    tokens = [os.getenv(name, "").strip() for name in UPSTOX_TOKEN_VARS[:wanted]]
+    return list(dict.fromkeys(token for token in tokens if token))
+
+
+def get_upstox_max_per_second() -> int:
+    """Calls per second allowed on each Upstox key (``UPSTOX_MAX_PER_SECOND``, default 10)."""
+    return max(1, _env_int("UPSTOX_MAX_PER_SECOND", 10))
+
+
 def get_default_forecast_model() -> str:
     return os.getenv("FORECAST_MODEL", "timesfm-2.5").strip().lower()
 

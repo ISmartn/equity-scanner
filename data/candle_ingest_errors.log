@@ -434,3 +434,11 @@
 # ingest started 2026-11-26T06:49:30.246714+00:00 since_last=True concurrency=2 profiles=8
 
 # ingest started 2026-11-27T07:30:31.032639+00:00 since_last=True concurrency=2 profiles=1600
+2026-11-27T07:38:26.344545+00:00	error	VGL	Upstox API error [400]: {"status":"error","errors":[{"errorCode":"UDAPI100011","message":"Invalid Instrument key","propertyPath":null,"invalidValue":null,"error_code":"UDAPI100011","property_path":null,"invalid_value":null}]}
+2026-11-27T07:38:26.359931+00:00	skip	VGL	marked ingest_skip (upstox_invalid_instrument)
+
+# ingest started 2026-11-30T04:19:00.255917+00:00 since_last=True concurrency=3 profiles=2633
+2026-11-30T04:22:06.424438+00:00	error	INTERARCH	Upstox API error [400]: {"status":"error","errors":[{"errorCode":"UDAPI100011","message":"Invalid Instrument key","propertyPath":null,"invalidValue":null,"error_code":"UDAPI100011","property_path":null,"invalid_value":null}]}
+2026-11-30T04:22:06.454223+00:00	skip	INTERARCH	marked ingest_skip (upstox_invalid_instrument)
+2026-11-30T04:25:03.914269+00:00	error	SMLMAH-RE	Upstox API error [400]: {"status":"error","errors":[{"errorCode":"UDAPI100011","message":"Invalid Instrument key","propertyPath":null,"invalidValue":null,"error_code":"UDAPI100011","property_path":null,"invalid_value":null}]}
+2026-11-30T04:25:03.937807+00:00	skip	SMLMAH-RE	marked ingest_skip (upstox_invalid_instrument)

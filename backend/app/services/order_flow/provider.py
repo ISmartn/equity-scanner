@@ -13,18 +13,18 @@ contract has expired. Only one future month is read, so the board gets
 one month per underlying. Index futures (NIFTY, BANKNIFTY) are not stored, so
 those indices show their spot move until the board has a future for them.
 
-Every Upstox call goes through one token bucket (``MAX_PER_SECOND``).
+Every Upstox call goes through the lab's shared key pool (``upstox_keys``):
+split across ``UPSTOX_KEYS`` tokens, each held to its per-second limit.
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
-from collections import deque
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from ...config import INDEX_INSTRUMENT_KEYS, get_access_token, normalize_symbol, resolve_instrument_key
+from ...config import INDEX_INSTRUMENT_KEYS, normalize_symbol, resolve_instrument_key
 from ...db.store import get_store
 from ..upstox_client import (
     extract_option_expiries,
@@ -33,31 +33,11 @@ from ..upstox_client import (
     get_option_contracts,
     get_put_call_option_chain,
 )
+from ..upstox_keys import get_key_pool, upstox_key_count
 from .market_file import _finite
 from .session import latest_trading_session_date, market_parts
 
-MAX_PER_SECOND = 10
 _HISTORY_DAYS = 15
-
-
-class _TokenBucket:
-    """At most ``per_second`` calls in any second, shared by every caller."""
-
-    def __init__(self, per_second: int) -> None:
-        self.per_second = per_second
-        self._stamps: deque[float] = deque()
-        self._lock = asyncio.Lock()
-
-    async def wait(self) -> None:
-        async with self._lock:
-            while True:
-                now = time.monotonic()
-                while self._stamps and now - self._stamps[0] >= 1:
-                    self._stamps.popleft()
-                if len(self._stamps) < self.per_second:
-                    self._stamps.append(now)
-                    return
-                await asyncio.sleep(1 - (now - self._stamps[0]) + 0.005)
 
 
 def _num(value: Any) -> float | None:
@@ -154,17 +134,13 @@ class UpstoxOrderFlowProvider:
     alwaysLive = False
 
     def __init__(self) -> None:
-        self._bucket = _TokenBucket(MAX_PER_SECOND)
         self._daily: dict[tuple[str, str], dict[str, Any] | None] = {}
 
-    # ── Helpers ────────────────────────────────────────────────────────────
+    @property
+    def key_count(self) -> int:
+        return upstox_key_count()
 
-    @staticmethod
-    def _token() -> str:
-        token = get_access_token()
-        if not token:
-            raise RuntimeError("Set UPSTOX_ACCESS_TOKEN in .env (the day's access token from the Upstox login).")
-        return token
+    # ── Helpers ────────────────────────────────────────────────────────────
 
     @staticmethod
     def _underlying_key(symbol: str) -> str:
@@ -204,15 +180,18 @@ class UpstoxOrderFlowProvider:
             ).fetchone()
         return (row["instrument_key"], row["expiry"]) if row else None
 
-    async def _call(self, fn, *args):
-        await self._bucket.wait()
-        return await fn(*args)
+    @staticmethod
+    async def _call(fn, *args):
+        """``fn`` on a key from the shared pool, which picks the token."""
+        if not len(get_key_pool()):
+            raise RuntimeError("Set UPSTOX_ACCESS_TOKEN in .env (the day's access token from the Upstox login).")
+        return await fn(None, *args)
 
     # ── Contract ───────────────────────────────────────────────────────────
 
     async def expiries(self, u: dict[str, Any]) -> list[str]:
         key = self._underlying_key(u["symbol"])
-        payload = await self._call(get_option_contracts, self._token(), key)
+        payload = await self._call(get_option_contracts, key)
         return sorted(extract_option_expiries(payload))
 
     async def _last_daily(self, key: str, session: str) -> dict[str, Any] | None:
@@ -221,7 +200,7 @@ class UpstoxOrderFlowProvider:
         if cache_key not in self._daily:
             before = (date.fromisoformat(session) - timedelta(days=1)).isoformat()
             from_day = (date.fromisoformat(session) - timedelta(days=_HISTORY_DAYS)).isoformat()
-            daily = await self._call(get_historical_candles, self._token(), key, "days", "1", before, from_day)
+            daily = await self._call(get_historical_candles, key, "days", "1", before, from_day)
             candles = parse_candles_daily(daily)
             self._daily[cache_key] = candles[0] if candles else None
         return self._daily[cache_key]
@@ -229,7 +208,7 @@ class UpstoxOrderFlowProvider:
     async def option_chain(self, u: dict[str, Any], expiry: str) -> dict[str, Any]:
         key = self._underlying_key(u["symbol"])
         session = latest_trading_session_date(time.time() * 1000)
-        payload = await self._call(get_put_call_option_chain, self._token(), key, expiry)
+        payload = await self._call(get_put_call_option_chain, key, expiry)
         prev_close = self._previous_close(key, session)
         if prev_close is None:
             # Bank Nifty and other indices without stored daily candles: Upstox's own daily history.
@@ -262,14 +241,13 @@ class UpstoxOrderFlowProvider:
         if not found:
             return []
         key, expiry = found
-        token = self._token()
         last = await self._last_daily(key, session)
         prev_close = last["close"] if last else None
         prev_oi = last["oi"] if last else None
 
         if market_parts(time.time() * 1000)[0] == session:
-            minute = await self._call(get_intra_day_candles, token, key, "minutes", 1)
+            minute = await self._call(get_intra_day_candles, key, "minutes", 1)
         else:
-            minute = await self._call(get_historical_candles, token, key, "minutes", "1", session, session)
+            minute = await self._call(get_historical_candles, key, "minutes", "1", session, session)
         return [{"date": expiry, "prevClose": prev_close, "prevOi": prev_oi, "candles": parse_candles(minute)}]
 

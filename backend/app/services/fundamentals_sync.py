@@ -10,6 +10,7 @@ from typing import Any, TextIO
 from ..config import ROOT_DIR, get_access_token
 from ..db.store import get_store
 from . import upstox_client
+from .upstox_keys import paced_delay
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +154,7 @@ async def fetch_fundamentals_for_ticker(
     token = get_access_token(access_token)
     if not token:
         raise RuntimeError("Upstox access token required for fundamentals sync")
+    section_delay_sec = paced_delay(token, section_delay_sec)
 
     if not force:
         cached = store.get_fundamentals(ticker_norm)
@@ -345,6 +347,7 @@ async def sync_all_fundamentals(
     token = get_access_token(access_token)
     if not token:
         raise RuntimeError("Upstox access token required. Set UPSTOX_ACCESS_TOKEN in .env")
+    request_delay_sec = paced_delay(token, request_delay_sec)
 
     log_path = Path(error_log_path) if error_log_path else DEFAULT_ERROR_LOG
     log_path.parent.mkdir(parents=True, exist_ok=True)

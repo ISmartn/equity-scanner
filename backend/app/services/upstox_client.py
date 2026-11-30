@@ -9,6 +9,7 @@ import upstox_client
 from upstox_client.rest import ApiException
 
 from ..config import UPSTOX_BASE, get_access_token
+from .upstox_keys import get_key_pool
 
 _api_cache: dict[str, upstox_client.HistoryV3Api] = {}
 _fundamentals_api_cache: dict[str, upstox_client.FundamentalsApi] = {}
@@ -18,6 +19,30 @@ _options_api_cache: dict[str, upstox_client.OptionsApi] = {}
 
 def _use_sandbox() -> bool:
     return os.getenv("UPSTOX_SANDBOX", "").strip().lower() in ("1", "true", "yes")
+
+
+async def _run(sync_fn, access_token: str | None, *args, **kwargs) -> Any:
+    """``sync_fn(token, ...)`` in a thread, on a key from the pool.
+
+    The env tokens (or no token) go through the pool: the key free soonest, held to its
+    per-second limit, and once more on the other key when Upstox answers 429. A token
+    pasted in the UI that is not one of them is used as given.
+    """
+    pool = get_key_pool()
+    if not len(pool) or (access_token and not pool.owns(access_token)):
+        return await asyncio.to_thread(sync_fn, access_token, *args, **kwargs)
+    attempts = min(2, len(pool))
+    refused: str | None = None
+    for attempt in range(attempts):
+        token, wait = pool.reserve(exclude=refused)
+        if wait > 0:
+            await asyncio.sleep(wait)
+        try:
+            return await asyncio.to_thread(sync_fn, token, *args, **kwargs)
+        except RuntimeError as error:
+            if "[429]" not in str(error) or attempt + 1 >= attempts:
+                raise
+            refused = token
 
 
 def _create_configuration(access_token: str) -> upstox_client.Configuration:
@@ -203,15 +228,15 @@ def _get_competitors_sync(access_token: str | None, instrument_key: str) -> dict
 
 
 async def get_company_profile(access_token: str | None, isin: str) -> dict[str, Any]:
-    return await asyncio.to_thread(_get_company_profile_sync, access_token, isin)
+    return await _run(_get_company_profile_sync, access_token, isin)
 
 
 async def get_key_ratios(access_token: str | None, isin: str) -> dict[str, Any]:
-    return await asyncio.to_thread(_get_key_ratios_sync, access_token, isin)
+    return await _run(_get_key_ratios_sync, access_token, isin)
 
 
 async def get_share_holdings(access_token: str | None, isin: str) -> dict[str, Any]:
-    return await asyncio.to_thread(_get_share_holdings_sync, access_token, isin)
+    return await _run(_get_share_holdings_sync, access_token, isin)
 
 
 async def get_balance_sheet(
@@ -221,7 +246,7 @@ async def get_balance_sheet(
     type: str = "consolidated",
     fs: bool = True,
 ) -> dict[str, Any]:
-    return await asyncio.to_thread(
+    return await _run(
         _get_balance_sheet_sync, access_token, isin, type=type, fs=fs
     )
 
@@ -233,7 +258,7 @@ async def get_cash_flow(
     type: str = "consolidated",
     fs: bool = True,
 ) -> dict[str, Any]:
-    return await asyncio.to_thread(
+    return await _run(
         _get_cash_flow_sync, access_token, isin, type=type, fs=fs
     )
 
@@ -246,7 +271,7 @@ async def get_income_statement(
     time_period: str = "yearly",
     fs: bool = True,
 ) -> dict[str, Any]:
-    return await asyncio.to_thread(
+    return await _run(
         _get_income_statement_sync,
         access_token,
         isin,
@@ -257,11 +282,11 @@ async def get_income_statement(
 
 
 async def get_corporate_actions(access_token: str | None, isin: str) -> dict[str, Any]:
-    return await asyncio.to_thread(_get_corporate_actions_sync, access_token, isin)
+    return await _run(_get_corporate_actions_sync, access_token, isin)
 
 
 async def get_competitors(access_token: str | None, instrument_key: str) -> dict[str, Any]:
-    return await asyncio.to_thread(_get_competitors_sync, access_token, instrument_key)
+    return await _run(_get_competitors_sync, access_token, instrument_key)
 
 
 def _sdk_to_dict(obj: Any) -> Any:
@@ -315,7 +340,7 @@ async def get_historical_candles(
     to_date: str,
     from_date: str,
 ) -> dict[str, Any]:
-    return await asyncio.to_thread(
+    return await _run(
         _get_historical_candles_sync,
         access_token,
         instrument_key,
@@ -353,7 +378,7 @@ async def get_intra_day_candles(
     unit: str,
     interval: str | int,
 ) -> dict[str, Any]:
-    return await asyncio.to_thread(
+    return await _run(
         _get_intra_day_candles_sync,
         access_token,
         instrument_key,
@@ -470,7 +495,7 @@ async def get_fii_data(
     interval: str,
     from_date: str | None = None,
 ) -> dict[str, Any]:
-    return await asyncio.to_thread(
+    return await _run(
         _get_fii_data_sync, access_token, data_type, interval, from_date
     )
 
@@ -481,7 +506,7 @@ async def get_dii_data(
     interval: str,
     from_date: str | None = None,
 ) -> dict[str, Any]:
-    return await asyncio.to_thread(
+    return await _run(
         _get_dii_data_sync, access_token, data_type, interval, from_date
     )
 
@@ -507,7 +532,7 @@ async def get_option_contracts(
     instrument_key: str,
     expiry_date: str | None = None,
 ) -> dict[str, Any]:
-    return await asyncio.to_thread(
+    return await _run(
         _get_option_contracts_sync, access_token, instrument_key, expiry_date
     )
 
@@ -567,7 +592,7 @@ async def get_oi_data(
     expiry: str,
     trade_date: str,
 ) -> dict[str, Any]:
-    return await asyncio.to_thread(
+    return await _run(
         _get_oi_data_sync, access_token, instrument_key, expiry, trade_date
     )
 
@@ -579,7 +604,7 @@ async def get_change_oi_data(
     trade_date: str,
     interval: str,
 ) -> dict[str, Any]:
-    return await asyncio.to_thread(
+    return await _run(
         _get_change_oi_data_sync,
         access_token,
         instrument_key,
@@ -596,7 +621,7 @@ async def get_pcr_data(
     trade_date: str,
     bucket_interval: int,
 ) -> dict[str, Any]:
-    return await asyncio.to_thread(
+    return await _run(
         _get_pcr_data_sync,
         access_token,
         instrument_key,
@@ -613,7 +638,7 @@ async def get_max_pain_data(
     trade_date: str,
     bucket_interval: int,
 ) -> dict[str, Any]:
-    return await asyncio.to_thread(
+    return await _run(
         _get_max_pain_data_sync,
         access_token,
         instrument_key,
@@ -644,7 +669,7 @@ async def get_put_call_option_chain(
     instrument_key: str,
     expiry_date: str,
 ) -> dict[str, Any]:
-    return await asyncio.to_thread(
+    return await _run(
         _get_put_call_option_chain_sync,
         access_token,
         instrument_key,

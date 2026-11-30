@@ -32,6 +32,12 @@ One build asks Upstox for every underlying’s live option expiries, keeps the n
 
 During the cash session the file is rebuilt every 4 minutes. One build is about 208 option-chain calls, and Upstox’s standard allowance is 2,000 calls per 30 minutes, so a one-minute rebuild would use the allowance in about ten minutes. Outside the session the file rebuilds once an hour. Calls share a limit of 10 per second.
 
+### One key or two
+
+`UPSTOX_KEYS` in `.env` sets how many access tokens the whole lab uses, this board included: `1` (the default) reads `UPSTOX_ACCESS_TOKEN` only, `2` also reads `UPSTOX_ACCESS_TOKEN_1`. Every call goes through the shared pool in `backend/app/services/upstox_keys.py`: it takes the key free soonest, each key keeps its own limit (`UPSTOX_MAX_PER_SECOND`, 10 by default), and a call refused with a 429 is tried once on the other key. Because each key carries only half the calls, the session rebuild runs every 2 minutes with 16 underlyings at once. Asking for 2 with only one token set falls back to one key. The setting is read at startup, so restart the backend after changing it. `/api/order-flow/status` reports `keys` and `buildEverySeconds`.
+
+Upstox limits each account, not each token. Two tokens from the same login share one allowance, so a second key only helps when it comes from a second account.
+
 Each session file is written under `backend/data/order_flow/<provider>/<session>/`. `latest.json` is what `/api/order-flow/market` returns. Minute files (`HHMM.json`) are what the 15-minute and 1-hour windows read. Older session directories are deleted when a new session is stored.
 
 The universe is `backend/app/services/order_flow/underlyings.json`. A name is included when it has a symbol and a lot size.
@@ -53,7 +59,7 @@ A futures answer is reused for 60 seconds during the session.
 | `GET` | `/api/order-flow/market/{date}/{HHMM}` | One stored minute, for the 15-minute and 1-hour windows |
 | `GET` | `/api/order-flow/futures/{symbol}` | The front-month future for the current session |
 
-The page needs `UPSTOX_ACCESS_TOKEN`. Without it the collector records a provider error and the market route stays on the last file, or returns 503 if there is none.
+The page needs `UPSTOX_ACCESS_TOKEN` (and `UPSTOX_ACCESS_TOKEN_1` when `UPSTOX_KEYS=2`). Without it the collector records a provider error and the market route stays on the last file, or returns 503 if there is none.
 
 ## What the live scan does with the same reading
 

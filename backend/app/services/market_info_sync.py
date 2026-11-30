@@ -11,6 +11,7 @@ import aiohttp
 from ..config import INDEX_INSTRUMENT_KEYS, get_access_token, normalize_symbol
 from ..db.store import get_store
 from . import nse_client, upstox_client
+from .upstox_keys import paced_delay
 
 logger = logging.getLogger(__name__)
 
@@ -244,6 +245,7 @@ async def sync_institutional_flows(
     token = get_access_token(access_token)
     if not token:
         raise RuntimeError("Upstox access token required for market info sync")
+    request_delay_sec = paced_delay(token, request_delay_sec)
 
     store = get_store()
     from_iso = (from_date or date.today() - timedelta(days=DEFAULT_FLOW_LOOKBACK_DAYS)).isoformat()
@@ -303,6 +305,7 @@ async def sync_derivative_snapshot_for_underlying(
     token = get_access_token(access_token)
     if not token:
         raise RuntimeError("Upstox access token required for market info sync")
+    request_delay_sec = paced_delay(token, request_delay_sec)
 
     symbol = underlying["symbol"]
     instrument_key = underlying["instrument_key"]
@@ -424,7 +427,7 @@ async def ensure_derivative_snapshots(
                 logger.warning("Ensure derivative sync failed for %s: %s", symbol, exc)
                 failed.append({"symbol": symbol, "error": str(exc)})
             if index + 1 < len(missing):
-                await asyncio.sleep(request_delay_sec)
+                await asyncio.sleep(paced_delay(token, request_delay_sec))
 
     return {
         "trade_date": trade_iso,
@@ -518,7 +521,7 @@ async def sync_derivatives(
                 results.append({"symbol": symbol, "status": "error", "error": str(exc)})
                 failed += 1
             if index + 1 < len(watchlist):
-                await asyncio.sleep(request_delay_sec)
+                await asyncio.sleep(paced_delay(token, request_delay_sec))
 
         emit(None)
         return {

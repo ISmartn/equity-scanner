@@ -13,6 +13,7 @@ from ..config import ROOT_DIR, get_access_token, normalize_symbol
 from ..db.store import TimelineStore, get_store
 from . import nse_client, upstox_client
 from .market_data import _transform_upstox_candles
+from .upstox_keys import get_key_pool, upstox_key_count
 
 logger = logging.getLogger(__name__)
 
@@ -389,6 +390,9 @@ async def ingest_candles(
     error_map: dict[str, str] = {}
     total_profiles = len(profiles)
     workers = max(1, concurrency)
+    if token and source_preference != "nse" and get_key_pool().owns(token):
+        # ``concurrency`` is per Upstox key: each key carries its own share of the calls.
+        workers *= upstox_key_count()
     progress_lock = asyncio.Lock()
     semaphore = asyncio.Semaphore(workers)
 
