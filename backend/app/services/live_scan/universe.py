@@ -6,6 +6,7 @@ import asyncio
 import gzip
 import json
 import logging
+import os
 import urllib.request
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -75,6 +76,12 @@ LIVE_INDEXES: tuple[UniverseSymbol, ...] = (
 # Full mode alone allows 2,000 keys. Stay under that so a reconnect or an
 # index add cannot trip the websocket cap. Non-F&O names are one cash key each.
 FULL_MODE_KEY_LIMIT = 1900
+
+# Index futures streamed for the Order Flow tape only; the boards never rank them.
+# Every listed month is kept (NSE lists three), so the slots are held back up front.
+ORDER_FLOW_INDEXES = ("NIFTY", "BANKNIFTY")
+INDEX_FUTURE_MONTHS = 3
+INDEX_FUTURE_KEYS = len(ORDER_FLOW_INDEXES) * INDEX_FUTURE_MONTHS
 MIN_CASH_HISTORY_BARS = 10
 
 
@@ -143,6 +150,48 @@ def select_front_futures(
     return {symbol: contract for symbol, (_expiry, contract) in chosen.items()}
 
 
+def select_index_futures(
+    rows: list[dict[str, Any]],
+    symbols: set[str],
+    as_of: date,
+    months: int = INDEX_FUTURE_MONTHS,
+) -> dict[str, list[FutureContract]]:
+    """Every listed NSE index future on or after ``as_of`` for each requested symbol, nearest first."""
+    chosen: dict[str, list[tuple[date, FutureContract]]] = {}
+    for row in rows:
+        if str(row.get("instrument_type") or "").upper() not in {"FUT", "FUTIDX"}:
+            continue
+        instrument_key = str(row.get("instrument_key") or "")
+        if str(row.get("segment") or "") != "NSE_FO" and not instrument_key.startswith("NSE_FO|"):
+            continue
+        if str(row.get("underlying_type") or row.get("asset_type") or "").upper() != "INDEX":
+            continue
+        symbol = normalize_symbol(str(row.get("underlying_symbol") or row.get("asset_symbol") or ""))
+        if symbol not in symbols:
+            continue
+        expiry = parse_expiry(row.get("expiry"))
+        if expiry is None or expiry < as_of or not instrument_key:
+            continue
+        contract = FutureContract(
+            symbol=symbol,
+            instrument_key=instrument_key,
+            expiry=expiry.isoformat(),
+            underlying_key=str(row.get("underlying_key") or row.get("asset_key") or "") or None,
+        )
+        chosen.setdefault(symbol, []).append((expiry, contract))
+    return {
+        symbol: [contract for _expiry, contract in sorted(listed, key=lambda item: item[0])[:months]]
+        for symbol, listed in chosen.items()
+    }
+
+
+async def build_index_futures(as_of: date | None = None) -> dict[str, list[FutureContract]]:
+    """The Order Flow indices' listed futures, nearest first, from the cached instrument dump."""
+    session_date = as_of or datetime.now(IST).date()
+    rows = await asyncio.to_thread(load_equity_future_rows)
+    return select_index_futures(rows, set(ORDER_FLOW_INDEXES), session_date)
+
+
 def _load_cached_rows(now_ts: float) -> list[dict[str, Any]] | None:
     if not CACHE_PATH.exists():
         return None
@@ -184,7 +233,7 @@ def _download_instrument_rows() -> list[dict[str, Any]]:
 
 
 def load_equity_future_rows(*, force_refresh: bool = False) -> list[dict[str, Any]]:
-    """Download the NSE dump and keep only equity futures. Cached for 12 hours."""
+    """Download the NSE dump and keep only its futures, stock and index. Cached for 12 hours."""
     now_ts = datetime.now(IST).timestamp()
     if not force_refresh:
         cached = _load_cached_rows(now_ts)
@@ -319,7 +368,10 @@ async def build_universe(as_of: date | None = None) -> list[UniverseSymbol]:
             )
         )
     universe = [*LIVE_INDEXES, *universe]
-    room = max(0, FULL_MODE_KEY_LIMIT - subscription_key_count(universe))
+    room = max(0, FULL_MODE_KEY_LIMIT - subscription_key_count(universe) - INDEX_FUTURE_KEYS)
+    # LIVE_SCAN_UNIVERSE=fno drops the non-F&O cash names for small hosts.
+    if os.getenv("LIVE_SCAN_UNIVERSE", "all").strip().lower() == "fno":
+        room = 0
     candidates = await asyncio.to_thread(
         get_store().liquid_cash_profiles,
         session_date.isoformat(),

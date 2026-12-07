@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import threading
 import time
 from collections import deque
@@ -31,7 +32,7 @@ from typing import Any, Callable
 import upstox_client
 from upstox_client import MarketDataStreamerV3
 
-from ...config import get_access_token
+from ...config import ROOT_DIR, get_access_token
 from ...db.store import get_store
 from ..early_setup import live as setup_live
 from ..early_setup import repo as setup_repo
@@ -54,9 +55,12 @@ from .context import load_context
 from .feed import decode_frame
 from .history import ensure_latest_candles, ensure_latest_index_candles
 from .journal import CallJournal
+from .momentum_config import get_config as momentum_config, reload_config as reload_momentum_config
+from .momentum_recorder import QuoteRecorder
+from .momentum_rr import rank_momentum_rr
 from .ranker import rank_boards
 from .state import LiveBook
-from .universe import FULL_MODE_KEY_LIMIT, UniverseSymbol, build_universe
+from .universe import FULL_MODE_KEY_LIMIT, FutureContract, UniverseSymbol, build_index_futures, build_universe
 from .volume_profile import VolumeProfile
 from .writer import LiveScanWriter
 
@@ -68,11 +72,17 @@ _BUSY = {"connecting", "connected", "reconnecting"}
 _FRAME_BACKLOG = 50_000
 _HEALTHY_AFTER_SEC = 30.0
 _MAX_BACKOFF_SEC = 60.0
-_RANK_PERIOD_SEC = 1.0
+_RANK_PERIOD_SEC = float(os.getenv("LIVE_SCAN_RANK_SEC", "1.0"))
+# With nobody reading boards the ranker still drives the journal and the setup
+# alerts, so it slows down instead of stopping. A read wakes it at once.
+_IDLE_RANK_PERIOD_SEC = float(os.getenv("LIVE_SCAN_IDLE_RANK_SEC", str(_RANK_PERIOD_SEC)))
+_VIEWER_TIMEOUT_SEC = 30.0
 _SEAL_EVERY_SEC = 0.5
 _WINDOW_EVERY_SEC = 0.5
 _SAMPLES = 512
-_BOARDS = ("momentum", "breakout", "oi", "calls")
+_BOARDS = ("momentum", "breakout", "oi", "calls", "momentum_rr")
+# Asked for by name only: every rejected stock with the gate that stopped it.
+_DETAIL_BOARDS = ("momentum_rr_rejected",)
 _SEGMENTS = {"fno", "cash"}
 _MIN_RANK_SLEEP_SEC = 0.05
 
@@ -208,6 +218,7 @@ class LiveScanHub:
         self._streamer: MarketDataStreamerV3 | None = None
         self._book: LiveBook | None = None
         self._universe: list[UniverseSymbol] = []
+        self._index_futures: dict[str, list[FutureContract]] = {}
         self.status = "stopped"
         self.last_error: str | None = None
         self.reconnect_attempts = 0
@@ -225,6 +236,11 @@ class LiveScanHub:
         self._startup: dict[str, Any] | None = None
         self._baskets = default_baskets()
         self._journal = CallJournal("")
+        # Ranker inputs, one line a minute, for offline what-ifs. Written by the ranker thread only.
+        recording = os.getenv("MOMENTUM_RECORD", "").strip().lower() in ("1", "true", "yes", "on")
+        self._recorder: QuoteRecorder | None = (
+            QuoteRecorder(ROOT_DIR / "data" / "momentum_rr_quotes") if recording else None
+        )
         self._journal_rows: list[dict[str, Any]] = []
         self._journal_summary: dict[str, Any] = self._journal.summary()
         # Setup watchlist against its pivots. Written by the ranker thread only.
@@ -246,6 +262,8 @@ class LiveScanHub:
         self._ingest_lag_ms: deque[float] = deque(maxlen=_SAMPLES)
         self._cycle_ms: deque[float] = deque(maxlen=_SAMPLES)
         self._unauthorized = False
+        self._viewed_at = 0.0
+        self._rank_wake = threading.Event()
 
     # ---------------------------------------------------------------- control
 
@@ -362,10 +380,20 @@ class LiveScanHub:
             self._watchlist_behind = session_date if not done or str(done) < session_date else None
             self._note_startup("context", "Loading the morning context", total=len(universe))
             contexts = await asyncio.to_thread(load_context, universe, before_date=as_of)
+            try:
+                await asyncio.to_thread(reload_momentum_config)
+            except (OSError, ValueError):
+                logger.exception("Momentum R:R config is invalid; keeping the previous thresholds")
             self._note_startup("profile", "Loading the volume profile")
             minute_rows = await asyncio.to_thread(get_store().live_minute_profile, as_of)
             profile = VolumeProfile.calibrated(minute_rows)
-            book = LiveBook(contexts, profile=profile)
+            try:
+                index_futures = await build_index_futures()
+            except Exception:
+                logger.exception("Index futures unavailable; the Order Flow tape stays off")
+                index_futures = {}
+            tape = [(symbol, contract.instrument_key) for symbol, months in index_futures.items() for contract in months]
+            book = LiveBook(contexts, profile=profile, tape_futures=tape)
             self._note_startup("journal", "Loading today's journal")
             journal = CallJournal(as_of)
             stored_plans = await asyncio.to_thread(get_store().list_live_call_journal, as_of)
@@ -402,6 +430,7 @@ class LiveScanHub:
             self._watch_rows = []
             alerter.start()
             self._universe = universe
+            self._index_futures = index_futures
             self._session_date = as_of
             self._subscribed = len(book.instrument_keys)
             self._session_flushed = False
@@ -457,6 +486,7 @@ class LiveScanHub:
 
     def _shutdown_threads(self) -> None:
         self._stop.set()
+        self._rank_wake.set()
         self._frame_signal.set()
         self._disconnect_streamer()
         current = threading.current_thread()
@@ -466,6 +496,8 @@ class LiveScanHub:
         self._thread = None
         self._publisher = None
         self._ingest = None
+        if self._recorder is not None:
+            self._recorder.close()
 
     def _note_startup(
         self,
@@ -558,14 +590,27 @@ class LiveScanHub:
                 rows = visible.get(name, [])
                 body[name] = rows[:limit] if segment == "cash" else _with_indexes(rows, limit)
             return body
-        if board not in _BOARDS:
-            raise ValueError("board must be momentum, breakout, oi, calls, or all")
-        rows = visible[board]
+        if board not in _BOARDS and board not in _DETAIL_BOARDS:
+            raise ValueError("board must be momentum, breakout, oi, calls, momentum_rr, momentum_rr_rejected, or all")
+        rows = visible.get(board, [])
         body["rows"] = rows[:limit] if segment == "cash" else _with_indexes(rows, limit)
-        body["total"] = totals[board]
+        body["total"] = totals.get(board, 0)
         return body
 
+    def _mark_viewed(self) -> None:
+        now = time.monotonic()
+        idle = now - self._viewed_at >= _VIEWER_TIMEOUT_SEC
+        self._viewed_at = now
+        if idle and _IDLE_RANK_PERIOD_SEC > _RANK_PERIOD_SEC:
+            self._rank_wake.set()
+
+    def _rank_period(self) -> float:
+        if time.monotonic() - self._viewed_at < _VIEWER_TIMEOUT_SEC:
+            return _RANK_PERIOD_SEC
+        return _IDLE_RANK_PERIOD_SEC
+
     def snapshot(self, board: str = "all", limit: int = 50, segment: str = "fno") -> dict[str, Any]:
+        self._mark_viewed()
         limit = max(1, min(int(limit), 500))
         segment = _check_segment(segment)
         payload = self._board_body(board, limit, segment)
@@ -575,6 +620,7 @@ class LiveScanHub:
 
     def snapshot_json(self, board: str = "all", limit: int = 50, segment: str = "fno") -> bytes:
         """Boards are encoded once per ranking cycle; only status is encoded per request."""
+        self._mark_viewed()
         limit = max(1, min(int(limit), 500))
         segment = _check_segment(segment)
         key = (board, limit, segment)
@@ -595,6 +641,7 @@ class LiveScanHub:
 
     def setup_watch(self) -> dict[str, Any]:
         """Watchlist names on the feed, both segments, most urgent first."""
+        self._mark_viewed()
         with self._lock:
             rows = self._watch_rows
             ranked_at = self._ranked_at
@@ -610,6 +657,41 @@ class LiveScanHub:
             "telegram_configured": setup_live.telegram_configured(),
             "watchlist_sync": self._watchlist_sync,
             "watchlist_behind": self._watchlist_behind,
+        }
+
+    def index_tape(self, symbol: str) -> dict[str, Any] | None:
+        """An Order Flow index's futures as the feed has them: each month's quote, the near month's
+        book and its sealed minute bars (with estimated delta). None when the feed does not stream it."""
+        book = self._book
+        months = self._index_futures.get(symbol)
+        if book is None or not months:
+            return None
+        view = book.view()
+        quotes = [(contract, view.get(contract.instrument_key)) for contract in months]
+        near_contract, near = quotes[0]
+        return {
+            "status": self.status,
+            "session_date": self._session_date,
+            "months": [
+                {
+                    "expiry": contract.expiry,
+                    "ltp": quote.ltp if quote else 0.0,
+                    "oi": quote.oi if quote else 0.0,
+                    "last_tick_at": quote.last_tick_at if quote else None,
+                }
+                for contract, quote in quotes
+            ],
+            "near": {
+                "expiry": near_contract.expiry,
+                "bars": list(near.bars) if near else [],
+                "tbq": near.tbq if near else 0.0,
+                "tsq": near.tsq if near else 0.0,
+                "bid": near.bid if near else 0.0,
+                "ask": near.ask if near else 0.0,
+                "bid_qty": near.bid_qty if near else 0.0,
+                "ask_qty": near.ask_qty if near else 0.0,
+                "last_tick_at": near.last_tick_at if near else None,
+            },
         }
 
     def _is_stale(self, ranked_at: float | None) -> bool:
@@ -637,12 +719,14 @@ class LiveScanHub:
             if self._hold_through_close and past_feed_end() and not self._session_flushed:
                 self._finish_session(stop)
                 break
-            next_at += _RANK_PERIOD_SEC
+            next_at += self._rank_period()
             now = time.monotonic()
             if next_at < now + _MIN_RANK_SLEEP_SEC:
                 # Overran: skip the missed slots instead of firing back to back.
                 next_at = now + _MIN_RANK_SLEEP_SEC
-            stop.wait(next_at - now)
+            if self._rank_wake.wait(next_at - now):
+                self._rank_wake.clear()
+                next_at = time.monotonic()
 
     def _publish_once(self) -> None:
         book = self._book
@@ -650,12 +734,22 @@ class LiveScanHub:
             return
         now = time.time()
         quotes = book.export_quotes()
+        progress = book.profile.expected_fraction(now)
         ranked = rank_boards(
             quotes,
-            progress=book.profile.expected_fraction(now),
+            progress=progress,
             baskets=self._baskets,
             now=now,
         )
+        asymmetric = rank_momentum_rr(quotes, progress=progress, now=now, config=momentum_config())
+        if self._recorder is not None:
+            try:
+                self._recorder.maybe_record(quotes, progress, now)
+            except Exception:
+                # Recording is a side channel: a full disk must not stop the board.
+                logger.exception("Momentum quote recording failed; the board keeps running")
+        ranked["momentum_rr"] = [row for row in asymmetric if row["status"] == "qualified"]
+        ranked["momentum_rr_rejected"] = [row for row in asymmetric if row["status"] != "qualified"]
         watch_rows = setup_live.rank_watchlist(quotes, book.profile.expected_fraction(now), now)
         alerter = self._alerter
         if alerter is not None:

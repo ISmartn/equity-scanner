@@ -475,8 +475,6 @@ async def sync_derivatives(
             include_indices=include_indices,
             include_stocks=include_stocks,
             stock_limit=stock_limit,
-            all_fno_stocks=all_fno_stocks,
-            request_delay_sec=request_delay_sec,
         )
         if not watchlist:
             return {"processed": 0, "success": 0, "failed": 0, "results": [], "message": "No underlyings"}

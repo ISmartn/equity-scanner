@@ -58,6 +58,9 @@ class SymbolContext:
     watch_first_seen: str | None = None
     # The same stock's entry on the weekly list, when it has one: pivot, stop, score, days, first_seen.
     watch_weekly: dict[str, Any] | None = None
+    fo_ban: bool = False
+    swing_high_5: float | None = None
+    swing_low_5: float | None = None
 
     @property
     def on_last_scan(self) -> bool:
@@ -113,6 +116,7 @@ def load_context(
     for row in db.latest_scan_myb_rows():
         myb.setdefault(str(row["ticker"]), []).append(row)
 
+    banned = _banned_symbols(db)
     watching: dict[str, Any] = {}
     watching_weekly: dict[str, dict[str, Any]] = {}
     for entry in setup_repo.list_entries(status="active", limit=10_000, store=db):
@@ -179,8 +183,20 @@ def load_context(
             watch_days=watch.days_in_base if watch else None,
             watch_first_seen=watch.first_seen if watch else None,
             watch_weekly=watching_weekly.get(item.symbol) if item.kind != "index" else None,
+            fo_ban=item.symbol in banned,
+            swing_high_5=_float_or_none(candle.get("swing_high_5")),
+            swing_low_5=_float_or_none(candle.get("swing_low_5")),
         )
     return contexts
+
+
+def _banned_symbols(db: TimelineStore) -> set[str]:
+    """Today's F&O ban list as stored by the early-setup refresh. Empty when it was never fetched."""
+    try:
+        flags = setup_repo.load_flags(db)
+    except Exception:
+        return set()
+    return {ticker for ticker, rows in flags.items() if any(row.get("flag") == "fo_ban" for row in rows)}
 
 
 def _days_between(start: str, end: str | None) -> int | None:

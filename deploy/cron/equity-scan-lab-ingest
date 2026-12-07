@@ -1,0 +1,7 @@
+# Installed to /etc/cron.d/equity-scan-lab-ingest (root, 0644).
+# The VM clock is GMT; CRON_TZ pins the schedule to 00:00 IST.
+CRON_TZ=Asia/Kolkata
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+
+0 0 * * * root flock -n /run/equity-scan-lab-ingest.lock docker compose -f /opt/app/docker-compose.yml --profile jobs run --rm ingest >> /var/log/equity-scan-lab-ingest.log 2>&1

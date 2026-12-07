@@ -88,6 +88,10 @@ def _empty_parsed() -> dict[str, Any]:
         "oi": None,
         "bid": None,
         "ask": None,
+        "bid_qty": None,
+        "ask_qty": None,
+        "tbq": None,
+        "tsq": None,
         "day_open": None,
         "day_high": None,
         "day_low": None,
@@ -112,12 +116,16 @@ def parse_market_tick(feed: dict[str, Any]) -> dict[str, Any] | None:
     parsed["atp"] = _positive(market.get("atp"))
     parsed["vtt"] = _non_negative_int(market.get("vtt"))
     parsed["oi"] = _positive(market.get("oi"))
+    parsed["tbq"] = _positive(market.get("tbq"))
+    parsed["tsq"] = _positive(market.get("tsq"))
 
     level = market.get("marketLevel")
     quotes = level.get("bidAskQuote") if isinstance(level, dict) else None
     if isinstance(quotes, list) and quotes and isinstance(quotes[0], dict):
         parsed["bid"] = _positive(quotes[0].get("bidP"))
         parsed["ask"] = _positive(quotes[0].get("askP"))
+        parsed["bid_qty"] = _positive(quotes[0].get("bidQ"))
+        parsed["ask_qty"] = _positive(quotes[0].get("askQ"))
 
     for bar in _ohlc_bars(market):
         interval = str(bar.get("interval") or "").strip().lower()
@@ -165,10 +173,14 @@ def _parse_market_proto(market: Any, *, has_depth: bool) -> dict[str, Any] | Non
         # proto3 scalars have no presence: a zero vtt means "not sent yet".
         parsed["vtt"] = int(market.vtt) if market.vtt > 0 else None
         parsed["oi"] = _pos(market.oi)
+        parsed["tbq"] = _pos(market.tbq)
+        parsed["tsq"] = _pos(market.tsq)
         if market.HasField("marketLevel") and len(market.marketLevel.bidAskQuote):
             top = market.marketLevel.bidAskQuote[0]
             parsed["bid"] = _pos(top.bidP)
             parsed["ask"] = _pos(top.askP)
+            parsed["bid_qty"] = _pos(float(top.bidQ))
+            parsed["ask_qty"] = _pos(float(top.askQ))
     if market.HasField("marketOHLC"):
         for bar in market.marketOHLC.ohlc:
             interval = bar.interval.strip().lower()

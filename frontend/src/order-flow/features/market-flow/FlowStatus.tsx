@@ -16,6 +16,8 @@ interface FlowStatusProps {
   futuresRead: number;
   futuresTotal: number;
   onRescan: () => void;
+  /** The reader stopped the refresh: the board holds its last read. */
+  paused?: boolean;
   /** Overridable for tests; the real clock otherwise. */
   now?: number;
 }
@@ -27,7 +29,7 @@ interface FlowStatusProps {
  * updating, since a spot change stands in for each future not yet read. A
  * file from an earlier session says so.
  */
-export function FlowStatus({ flow, at, loading, error, provider, futuresRead, futuresTotal, onRescan, now }: FlowStatusProps) {
+export function FlowStatus({ flow, at, loading, error, provider, futuresRead, futuresTotal, onRescan, paused = false, now }: FlowStatusProps) {
   const source = provider ? (
     <span className={`mf-status__source${provider.alwaysLive ? ' is-demo' : ''}`}>
       <i aria-hidden="true" />{provider.id === 'recorded' || provider.id === 'archive' ? `${provider.label} · replay` : provider.alwaysLive ? `${provider.label} · live` : provider.label}
@@ -70,6 +72,7 @@ export function FlowStatus({ flow, at, loading, error, provider, futuresRead, fu
           {flow.futures.failed > 0 && <> · <span className="mf-status__warn">{flow.futures.failed} could not load</span></>}
         </span>
       )}
+      {paused && <span className="mf-status__paused">Stopped · not refreshing</span>}
       {/* A replay (the demo, a recorded day) says what it is in its source label instead. */}
       {age?.aged && !provider?.alwaysLive && <span className="mf-status__aged">{updating && stamp ? `As of ${stamp}, ` : ''}an earlier session</span>}
     </p>

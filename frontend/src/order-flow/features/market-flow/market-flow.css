@@ -51,9 +51,9 @@
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
-  grid-template-columns: var(--rail-w) minmax(0, 1fr) var(--side-w);
+  grid-template-columns: var(--rail-w) minmax(0, 1fr);
   grid-template-rows: 40px minmax(0, 1fr);
-  grid-template-areas: 'rail head side' 'rail chart side';
+  grid-template-areas: 'head head' 'rail side';
   border: 1px solid var(--flow-hair);
   border-radius: 12px;
   background: var(--surface-raised);
@@ -62,13 +62,12 @@
 @media (min-width: 1800px) { .ui-flow { --side-w: 36%; --rail-w: 188px; } }
 @media (max-width: 1320px) { .ui-flow { --side-w: 41%; --rail-w: 178px; } }
 @media (max-width: 1200px) { .ui-flow { --rail-w: 160px; } }
-/* The zero rule of the chart, carried across the rail and the column as the divider between the halves. */
+/* The divider between the halves, carried across the rail; the head row above them is 40px. */
 .mf-board[data-layout='desktop']::after {
-  content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 1px; margin-top: -0.5px;
+  content: ''; position: absolute; left: 0; right: 0; top: calc(50% + 20px); height: 1px; margin-top: -0.5px;
   background: color-mix(in srgb, var(--text-muted) 70%, transparent); pointer-events: none; z-index: 2;
 }
-.mf-board[data-layout='desktop'] .mf-head { grid-area: head; }
-.mf-board[data-layout='desktop'] .mf-chartcell { grid-area: chart; min-width: 0; min-height: 0; position: relative; }
+.mf-board[data-layout='desktop'] .mf-head { grid-area: head; padding-left: 14px; border-bottom: 1px solid var(--flow-hair); }
 .mf-board[data-layout='desktop'] .mf-side { grid-area: side; }
 .mf-board[data-layout='desktop'] .mf-rail { grid-area: rail; }
 
@@ -85,6 +84,7 @@
 .mf-status__bar i { display: block; height: 100%; background: var(--accent); transform-origin: left; transition: transform 300ms ease; }
 .mf-status.is-updating .mf-status__counts { opacity: 0.72; }
 .mf-status__warn { color: var(--warn-text, var(--text)); }
+.mf-status__paused { padding: 1px 8px; border-radius: 6px; font-weight: 600; color: var(--text-muted); background: color-mix(in srgb, var(--text) 8%, transparent); }
 .mf-status__aged { padding: 1px 8px; border-radius: 6px; font-weight: 600; color: var(--warn-text, var(--text)); background: color-mix(in srgb, var(--warn, var(--accent)) 14%, transparent); }
 
 /* ── The sectors rail ───────────────────────────────────────────────── */
@@ -1122,6 +1122,7 @@
 
 /* The segmented control: a macOS capsule, the chosen segment a raised pill that slides. */
 .ui-flow .ui-flow-universe { border-radius: 8px; }
+.ui-flow .ui-flow-feed { display: inline-flex; align-items: center; gap: 6px; }
 
 /* Popovers: frosted, continuous corners, a soft deep shadow, a springy entrance. */
 .ui-flow :is(.mf-popup, .mf-more) {
@@ -1248,20 +1249,18 @@
 :root[data-theme='light'] .ui-flow .mf-logo { box-shadow: 0 0 0 1px #e6e9ee; }
 :root[data-theme='light'] .ui-flow[data-fit='true'] .mf-board { box-shadow: 0 0 0 1px rgba(16, 24, 40, 0.06), 0 24px 60px rgba(16, 24, 40, 0.10), 0 4px 12px rgba(16, 24, 40, 0.05); }
 
-/* Reduced motion, LAST: the motion rules above sit after the earlier
-   reduced-motion block and would otherwise win it. Nothing moves; the lead
-   paths show whole, the tiles and counts are simply there. */
-@media (prefers-reduced-motion: reduce) {
-  .mf-dg__lit .is-dash, .mf-dg__now, .mf-dg__live, .mf-dg__origin .is-halo, .mf-dg__origin .is-ring, .mf-tile.is-dg, .mf-pop,
-  .mf-pills li, .mf-tall, .mf-dgcard, .mf-strip, .mf-card.is-holding, .mf-tick,
-  .mf-dg__stream, .mf-dg__sweep, .mf-dg__gate path, .ui-flow .mf-popup { animation: none; }
-  .mf-dg__sweep { opacity: 0; }
-  .mf-board[data-layout='diagram'] :is(.mf-tall, .mf-dgcard):hover { translate: none; }
-  .mf-tick { opacity: 0; }
-  .ui-flow .mf-tile:is(:hover, .is-lit) { translate: none; }
-  .mf-dg__bold { animation: none; stroke-dasharray: none; stroke-dashoffset: 0; }
-  .mf-dg__origin .is-halo { opacity: 0.35; }
+/* No motion, LAST so it outranks every motion rule above: nothing animates or
+   moves, and tiles, cards, counts and the detail popup are simply there in
+   their final state. Only colour and edge changes on the controls ease. */
+.ui-flow, .ui-flow *, [class*='mf-'], [class*='mf-'] * { animation: none !important; transition: none !important; }
+.ui-flow :is(.mf-tile, .mf-card, .mf-sector, .mf-bell, .mf-signal) {
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, opacity 140ms ease !important;
 }
+.mf-dg__sweep { opacity: 0; }
+.mf-dg__bold { stroke-dasharray: none; stroke-dashoffset: 0; }
+.mf-dg__origin .is-halo { opacity: 0.35; }
+.mf-board[data-layout='diagram'] :is(.mf-tall, .mf-dgcard):hover,
+.ui-flow .mf-tile:is(:hover, .is-lit, :active) { translate: none; scale: none; }
 
 /* ── Website finish (mrchartist.com) ─────────────────────────────────────
    The wordmark in the title bar: Order Flow in Chartist Sans, the accent
@@ -1351,6 +1350,40 @@
 .mf-signal__why { font-size: 11.5px; color: var(--text-muted); }
 .mf-signals__note.is-warn { color: var(--warn-text, var(--text)); }
 
+/* The live scan's R:R plan: the badge on tiles and cards, the gate in the pane, the plan in the detail. */
+.mf-rr { flex: none; padding: 0 4px; border: 1px solid currentColor; border-radius: 4px; font-size: 9.5px; font-weight: 700; line-height: 13px;
+  font-family: var(--font-figures); font-variant-numeric: tabular-nums; letter-spacing: 0; color: var(--text); }
+.is-up .mf-rr { color: var(--flow-up-ink); }
+.is-down .mf-rr { color: var(--flow-down-ink); }
+.mf-rr.is-swing { border-style: dashed; }
+.mf-signals__gate { flex: none; display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
+.mf-signals__gate small { font-size: 11px; color: var(--text-muted); }
+.mf-signals__gate small.is-warn { color: var(--warn-text, var(--text)); }
+.mf-signal__rr { font-size: 11.5px; color: var(--text-muted); }
+.mf-signal__rr b { color: var(--text); }
+.mf-popup__rr { display: grid; gap: 6px; padding-top: 10px; border-top: 1px solid var(--flow-hair); }
+.mf-popup__rr h4 { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; font-weight: 600; }
+.mf-popup__rr h4 small, .mf-popup__rr p, .mf-popup__rr dd small { font-size: 11px; color: var(--text-muted); }
+.mf-popup__rr dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px 12px; margin: 0; }
+.mf-popup__rr dt { font-size: 10.5px; color: var(--text-muted); }
+.mf-popup__rr dd { margin: 0; font-size: 12px; font-family: var(--font-figures); font-variant-numeric: tabular-nums; }
+.mf-popup__rr p { margin: 0; }
+.mf-popup__rr.is-out { display: block; }
+
+/* The index tape: delta, the book and the value area. */
+.mf-tape dd.is-up { color: var(--flow-up-ink); }
+.mf-tape dd.is-down { color: var(--flow-down-ink); }
+.mf-tape__feed.is-live { color: var(--flow-up-ink); }
+.mf-tape__feed.is-stale { color: var(--warn-text, var(--text-muted)); }
+.mf-tape__cvd { display: block; }
+.mf-tape__zero { stroke: var(--flow-hair); stroke-width: 1; }
+.mf-tape__line { fill: none; stroke: var(--text-muted); stroke-width: 1.4; }
+.mf-tape__cvd.is-up .mf-tape__line { stroke: var(--flow-up); }
+.mf-tape__cvd.is-down .mf-tape__line { stroke: var(--flow-down); }
+.mf-mini__level.is-profile { stroke: var(--text-muted); stroke-dasharray: 2 3; }
+.mf-mini__level.is-profile.is-poc { stroke: var(--text); stroke-dasharray: none; opacity: 0.55; }
+.mf-mini__tag.is-profile { fill: var(--text); }
+
 /* A stale trigger: the board's decision to close or continue, and why. */
 .mf-signal.is-decide { border-left-color: var(--text); opacity: 1; }
 .mf-signal.is-holding, .mf-signal.is-active { opacity: 1; }
@@ -1364,3 +1397,103 @@
 .mf-signal__pnl.is-down { color: var(--flow-down-ink); }
 .mf-signal__plan { font-size: 11.5px; line-height: 1.4; color: var(--text-muted); }
 .mf-signal__advice { font-size: 12px; line-height: 1.4; }
+
+/* The pane shows live and stale triggers together, always: side by side on a wide screen, one above the other on a phone, each scrolling on its own. */
+.ui-flow .mf-signals { width: min(880px, calc(100vw - 24px)); }
+.mf-signals__cols { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.mf-signals__col { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.mf-signals__col > .mf-signals__empty { flex: none; }
+.mf-signals__group { flex: none; display: flex; align-items: center; gap: 6px; padding: 2px 2px 4px; font-size: 10.5px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); border-bottom: 1px solid var(--flow-hair); }
+.mf-signals__group b { font-variant-numeric: tabular-nums; color: var(--text); }
+.mf-signals__how { flex: none; font-size: 11px; color: var(--text-muted); }
+.mf-signals__how summary { cursor: pointer; padding: 2px 0; }
+.mf-signals__how .mf-signals__note { margin-top: 4px; }
+@media (max-width: 768px) {
+  .ui-flow .mf-signals { width: calc(100vw - 24px); }
+  .mf-signals__cols { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+}
+
+/* A closed trigger's result: success or fail, on the row's edge and as a marker. */
+.mf-signal__result { flex: none; padding: 1px 7px; border-radius: 5px; font-size: 10.5px; font-weight: 800; letter-spacing: 0.03em; white-space: nowrap; color: var(--text-muted); background: color-mix(in srgb, var(--text) 9%, transparent); }
+.mf-signal__result.is-win { color: var(--flow-up-ink); background: color-mix(in srgb, var(--flow-up) 16%, transparent); }
+.mf-signal__result.is-loss { color: var(--flow-down-ink); background: color-mix(in srgb, var(--flow-down) 16%, transparent); }
+.mf-signal.is-closed.is-win { border-left-color: var(--flow-up); }
+.mf-signal.is-closed.is-loss { border-left-color: var(--flow-down); }
+.mf-signals__tally { margin-left: auto; display: inline-flex; gap: 8px; letter-spacing: 0; font-variant-numeric: tabular-nums; }
+.mf-signals__tally .is-win { color: var(--flow-up-ink); }
+.mf-signals__tally .is-loss { color: var(--flow-down-ink); }
+
+/* ── Clean finish ──────────────────────────────────────────────────────────
+   Flat surfaces and hairline edges. A side's colour sits on its figures and
+   on one thin left edge per tile and card, never as a wash or a glow. */
+.ui-flow {
+  --rail-w: 220px;
+  --flow-tile: color-mix(in srgb, var(--text) 3%, var(--surface-raised));
+  --flow-hover: color-mix(in srgb, var(--text) 7%, var(--surface-raised));
+  --flow-edge-hover: color-mix(in srgb, var(--text) 24%, transparent);
+}
+.ui-flow[data-fit='true'] .mf-board,
+:root[data-theme='light'] .ui-flow[data-fit='true'] .mf-board { background: var(--surface-raised); box-shadow: none; }
+.ui-flow[data-fit='true'] .ui-flow-pagebar.ui-pagebar { box-shadow: none; }
+.mf-board[data-layout='desktop']::after { background: var(--flow-hair); }
+.mf-board[data-layout='desktop'] .mf-head { padding: 0 16px; }
+
+/* The sectors rail: no scrollbars, room for the names. */
+.ui-flow .mf-rail { background: color-mix(in srgb, var(--text) 1.5%, var(--surface-raised)); }
+.ui-flow .mf-sectors__half { padding: 0 10px; scrollbar-width: none; }
+.ui-flow .mf-sectors__title { padding: 14px 6px 8px; background: transparent; }
+.ui-flow .mf-sectors__list { gap: 2px; }
+.ui-flow .mf-sector { min-height: 26px; padding: 3px 8px; border-radius: 6px; }
+.ui-flow :is(.mf-sector__name, .mf-sector__pct) { font-size: 12px; }
+.ui-flow .mf-sector:hover { background: var(--flow-hover); }
+.ui-flow .mf-spread { padding: 14px 6px 6px; }
+
+/* The halves: the tiles take the room, the two cards sit at the foot. */
+.mf-board[data-layout='desktop'] .mf-half { grid-template-rows: auto minmax(0, 1fr) auto; }
+.ui-flow .mf-half__head { align-items: center; padding: 14px 16px 10px; }
+.ui-flow .mf-half__title { font-size: 15px; }
+.ui-flow .mf-tiles { grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); grid-auto-rows: 46px; gap: 6px; padding: 0 16px 12px; }
+.ui-flow .mf-featured { gap: 10px; padding: 4px 16px 16px; }
+
+/* Tiles. */
+.ui-flow .mf-tile,
+.ui-flow .mf-tile:is(.is-up, .is-down) {
+  height: 46px; gap: 3px; padding: 5px 10px 5px 11px;
+  border: 1px solid var(--flow-hair); border-radius: 8px; background: var(--flow-tile); box-shadow: none;
+}
+.ui-flow .mf-tile.is-up { box-shadow: inset 2px 0 0 var(--flow-up); }
+.ui-flow .mf-tile.is-down { box-shadow: inset 2px 0 0 var(--flow-down); }
+.ui-flow .mf-tile.is-spot { border-style: dashed; background: transparent; }
+.ui-flow .mf-tile:not(.is-skeleton):hover { background: var(--flow-hover); border-color: var(--flow-edge-hover); }
+.ui-flow .mf-tile.is-up.is-lit { border-color: var(--flow-up-ink); }
+.ui-flow .mf-tile.is-down.is-lit { border-color: var(--flow-down-ink); }
+.ui-flow .mf-tile.is-skeleton { border-color: transparent; background: color-mix(in srgb, var(--text) 5%, var(--surface-raised)); }
+.ui-flow .mf-tile__sym { font-size: 12px; }
+.ui-flow .mf-tile__pct { font-size: 13px; }
+.ui-flow .mf-tile__rk { font-size: 10.5px; }
+
+/* Cards: the figures and the levels, nothing drawn. */
+.ui-flow .mf-card,
+.ui-flow .mf-card:is(.is-up, .is-down) {
+  height: auto; min-height: 0; max-height: none; align-self: stretch;
+  border: 1px solid var(--flow-hair); border-radius: 10px; background: var(--flow-tile); box-shadow: none;
+}
+.ui-flow .mf-card.is-up { box-shadow: inset 3px 0 0 var(--flow-up); }
+.ui-flow .mf-card.is-down { box-shadow: inset 3px 0 0 var(--flow-down); }
+.ui-flow .mf-card.is-demo { border-style: dashed; }
+.ui-flow .mf-card:hover { background: var(--flow-hover); border-color: var(--flow-edge-hover); }
+.ui-flow .mf-card.is-up.is-lit { border-color: var(--flow-up-ink); }
+.ui-flow .mf-card.is-down.is-lit { border-color: var(--flow-down-ink); }
+.ui-flow .mf-card.is-holding { min-height: 124px; border-style: dashed; background: transparent; }
+.ui-flow .mf-card__main { grid-template-rows: auto auto auto; gap: 12px; padding: 12px 14px 12px 16px; }
+.ui-flow .mf-card__pct { font-size: 22px; }
+.ui-flow .mf-card__levels { padding-top: 10px; border-top: 1px solid var(--flow-hair); }
+
+/* Desktop: the Bullish half left of the Bearish half, each the full height.
+   The rule between up and down sectors stays in the rail; a hover detail
+   opens over the other half. */
+.mf-board[data-layout='desktop'] .mf-side { grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.mf-board[data-layout='desktop'] .mf-half.is-bearish { border-left: 1px solid var(--flow-hair); }
+.mf-board[data-layout='desktop']::after { right: auto; width: var(--rail-w); }
+.mf-board[data-layout='desktop'] .mf-popup.is-top { top: 10px; bottom: 10px; left: 10px; right: calc(50% + 10px); }
+.mf-board[data-layout='desktop'] .mf-popup.is-bottom { top: 10px; bottom: 10px; left: calc(50% + 10px); right: 10px; }

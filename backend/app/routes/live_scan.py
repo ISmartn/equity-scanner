@@ -31,7 +31,7 @@ async def live_scan_status() -> dict[str, Any]:
 
 @router.get("/snapshot")
 async def live_scan_snapshot(
-    board: str = Query("all", description="momentum, breakout, oi, calls, or all"),
+    board: str = Query("all", description="momentum, breakout, oi, calls, momentum_rr, momentum_rr_rejected, or all"),
     limit: int = Query(50, ge=1, le=500),
     segment: str = Query("fno", description="fno or cash"),
 ) -> Response:

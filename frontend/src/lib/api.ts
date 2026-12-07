@@ -548,6 +548,21 @@ export interface ScannerPatternSignal {
   volume?: number | null;
   daily_return_pct?: number | null;
   details: Record<string, unknown>;
+  odds?: ScannerOdds | null;
+}
+
+/** Share of similar past alerts that hit +target×ATR before −stop×ATR within `horizon` sessions. */
+export interface ScannerOdds {
+  up_pct: number;
+  down_pct: number;
+  none_pct: number;
+  sample: number;
+  basis: "pattern_status_score" | "pattern_status" | "pattern";
+  status: "trigger" | "setup";
+  score_band: string;
+  target_atr: number;
+  stop_atr: number;
+  horizon: number;
 }
 
 export interface ScannerResultsResponse {

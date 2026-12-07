@@ -141,6 +141,8 @@ async def forecast(
         forecast_model = forecast_registry.normalize_model(model)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not forecast_registry.is_available(forecast_model):
+        raise HTTPException(status_code=503, detail=f"Forecast model {forecast_model} is not installed on this server.")
 
     forecast_horizon = horizon or market_data.default_horizon(interval)
     if forecast_model == "timesfm-fin":

@@ -378,7 +378,12 @@ export function LiveScanPage() {
         ) : null}
         {board === "oi" ? <OiTable rows={snapshot?.oi ?? []} onOpen={open} /> : null}
         {board === "record" ? (
-          <RecordTable rows={snapshot?.journal ?? []} summary={snapshot?.journal_summary} onOpen={open} />
+          <RecordTable
+            rows={snapshot?.journal ?? []}
+            summary={snapshot?.journal_summary}
+            total={snapshot?.totals?.journal ?? 0}
+            onOpen={open}
+          />
         ) : null}
         {board === "backtest" ? <LiveScanBacktest segment={segment} /> : null}
       </div>
@@ -394,13 +399,134 @@ function recordStatusClass(status: string): string {
   return "text-slate-500";
 }
 
+interface SwingTally {
+  legs: number;
+  wins: number;
+  losses: number;
+  winPts: number;
+  lossPts: number;
+  netPts: number;
+}
+
+/** Today's date in IST, the session the journal rows are keyed by. */
+function istSessionDate(): string {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+}
+
+/** Wins and losses for swing legs, by the sign of each leg's current mark. Points are summed percentages. */
+function tallySwing(rows: LiveJournalRow[]): SwingTally {
+  const tally: SwingTally = { legs: 0, wins: 0, losses: 0, winPts: 0, lossPts: 0, netPts: 0 };
+  for (const row of rows) {
+    const pct = row.swing_result_pct;
+    if (pct == null) continue;
+    tally.legs += 1;
+    tally.netPts += pct;
+    if (pct > 0) {
+      tally.wins += 1;
+      tally.winPts += pct;
+    } else if (pct < 0) {
+      tally.losses += 1;
+      tally.lossPts += pct;
+    }
+  }
+  return tally;
+}
+
+function signedPts(value: number): string {
+  return `${value >= 0 ? "+" : ""}${value.toFixed(2)} pts`;
+}
+
+function SwingTallyBlock({ label, tally }: { label: string; tally: SwingTally }) {
+  return (
+    <div>
+      <div className="text-[10px] uppercase tracking-wide text-slate-400">{label}</div>
+      <div className="flex flex-wrap gap-x-3 tabular-nums text-slate-200">
+        <span>{tally.legs} open swing</span>
+        <span className="text-gain">
+          {tally.wins} wins {signedPts(tally.winPts)}
+        </span>
+        <span className="text-loss">
+          {tally.losses} losses {signedPts(tally.lossPts)}
+        </span>
+        <span>
+          net <PctCell value={tally.netPts} />
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** Open swing legs for the current session, and the ones carried over from earlier sessions. */
+function SwingCarryPanel({ rows, total }: { rows: LiveJournalRow[]; total: number }) {
+  const session = istSessionDate();
+  const openSwing = rows.filter((row) => row.swing_status === "open");
+  const current = tallySwing(openSwing.filter((row) => row.session_date === session));
+  const carriedRows = openSwing.filter((row) => row.session_date < session);
+  const carried = tallySwing(carriedRows);
+  const days = [...new Set(carriedRows.map((row) => row.session_date))].sort();
+  let running = 0;
+  const daily = days.map((day) => {
+    const tally = tallySwing(carriedRows.filter((row) => row.session_date === day));
+    running += tally.netPts;
+    return { day, tally, cumulative: running };
+  });
+  return (
+    <div className="border-b border-surface-border px-2 py-2 text-[11px]">
+      <div className="flex flex-wrap gap-x-8 gap-y-2">
+        <SwingTallyBlock label={`Current session ${session}`} tally={current} />
+        <SwingTallyBlock label="Carried from earlier sessions" tally={carried} />
+      </div>
+      {daily.length > 0 ? (
+        <details className="mt-2">
+          <summary className="cursor-pointer text-slate-400">Carried legs by session</summary>
+          <table className="mt-1 w-full max-w-3xl border-collapse text-left tabular-nums">
+            <thead className="text-[10px] uppercase tracking-wide text-slate-400">
+              <tr>
+                <th className="px-2 py-1 font-medium">Session</th>
+                <th className="px-2 py-1 text-right font-medium">Legs</th>
+                <th className="px-2 py-1 text-right font-medium">Wins</th>
+                <th className="px-2 py-1 text-right font-medium">Losses</th>
+                <th className="px-2 py-1 text-right font-medium">Win pts</th>
+                <th className="px-2 py-1 text-right font-medium">Loss pts</th>
+                <th className="px-2 py-1 text-right font-medium">Net pts</th>
+                <th className="px-2 py-1 text-right font-medium">Cumulative</th>
+              </tr>
+            </thead>
+            <tbody>
+              {daily.map(({ day, tally, cumulative }) => (
+                <tr key={day} className="border-t border-surface-border/70">
+                  <td className="px-2 py-1">{day}</td>
+                  <td className="px-2 py-1 text-right">{tally.legs}</td>
+                  <td className="px-2 py-1 text-right text-gain">{tally.wins}</td>
+                  <td className="px-2 py-1 text-right text-loss">{tally.losses}</td>
+                  <td className="px-2 py-1 text-right text-gain">{signedPts(tally.winPts)}</td>
+                  <td className="px-2 py-1 text-right text-loss">{signedPts(tally.lossPts)}</td>
+                  <td className="px-2 py-1 text-right"><PctCell value={tally.netPts} /></td>
+                  <td className="px-2 py-1 text-right"><PctCell value={cumulative} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      ) : null}
+      {total > rows.length ? (
+        <div className="mt-1 text-[10px] text-amber-300">
+          Showing {rows.length} of {total} journal rows; older legs beyond that are not counted here.
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function RecordTable({
   rows,
   summary,
+  total,
   onOpen,
 }: {
   rows: LiveJournalRow[];
   summary: LiveScanSnapshot["journal_summary"];
+  total: number;
   onOpen: (symbol: string) => void;
 }) {
   return (
@@ -420,6 +546,7 @@ function RecordTable({
         <span className="text-gain">{summary?.swing_target ?? 0} swing target</span>
         <span className="text-loss">{summary?.swing_stopped ?? 0} swing stopped</span>
       </div>
+      <SwingCarryPanel rows={rows} total={total} />
       <table className="w-full min-w-[1280px] border-collapse text-left text-data-xs">
         <thead className="sticky top-0 bg-surface text-[10px] uppercase tracking-wide text-slate-400">
           <tr>

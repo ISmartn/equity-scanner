@@ -27,12 +27,12 @@ import {
   fetchFundamentallyStrong,
   fetchStockFundamentals,
   fetchTimelineCandles,
-  fetchTimelineSectors,
   fetchTimelineStats,
   runScanner,
   syncStockFundamentals,
   type ScannerBatchMode,
   type ScannerPatternId,
+  type ScannerOdds,
   type ScannerPatternSignal,
   type ScannerScanMode,
   type StockFundamentals,
@@ -51,7 +51,7 @@ import Select, { type SelectChangeEvent } from "@mui/material/Select";
 import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import TextField from "@mui/material/TextField";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   copyTextToClipboard,
   describeScannerWhy,
@@ -82,7 +82,8 @@ type ScannerUiPrefs = {
   tradeDate: string;
   scanMode: ScannerScanMode;
   pattern: string;
-  sector: string;
+  /** Empty: every sector. */
+  sectors: string[];
   fnoGroup: FnoGroupFilter;
   minScore: string;
   triggeredOnly: boolean;
@@ -90,12 +91,13 @@ type ScannerUiPrefs = {
   macroPassOnly: boolean;
   fundamentalPassOnly: boolean;
   fundamentallyStrongOnly: boolean;
+  groupBySector: boolean;
 };
 const DEFAULT_SCANNER_PREFS: ScannerUiPrefs = {
   tradeDate: "",
   scanMode: "confirmation",
   pattern: ALL_FILTER,
-  sector: ALL_FILTER,
+  sectors: [],
   fnoGroup: "all",
   minScore: "70",
   triggeredOnly: false,
@@ -103,7 +105,74 @@ const DEFAULT_SCANNER_PREFS: ScannerUiPrefs = {
   macroPassOnly: false,
   fundamentalPassOnly: false,
   fundamentallyStrongOnly: false,
+  groupBySector: false,
 };
+
+const NO_SECTOR = "Other";
+
+function sectorOf(row: ScannerPatternSignal): string {
+  return row.sector?.trim() || NO_SECTOR;
+}
+
+/** Stock counts by sector, most first, for the sector filter's menu. */
+function sectorCounts(rows: ScannerPatternSignal[]): Array<{ name: string; count: number }> {
+  const tickers = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const sector = sectorOf(row);
+    const seen = tickers.get(sector) ?? new Set<string>();
+    seen.add(row.ticker);
+    tickers.set(sector, seen);
+  }
+  return [...tickers.entries()]
+    .map(([name, seen]) => ({ name, count: seen.size }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+/** One stock's alerts: the pattern listed first by the scanner leads, the rest ride along. */
+type StockAlerts = {
+  ticker: string;
+  primary: ScannerPatternSignal;
+  others: ScannerPatternSignal[];
+};
+
+function combineByTicker(rows: ScannerPatternSignal[]): StockAlerts[] {
+  const byTicker = new Map<string, StockAlerts>();
+  for (const row of rows) {
+    const held = byTicker.get(row.ticker);
+    if (held) held.others.push(row);
+    else byTicker.set(row.ticker, { ticker: row.ticker, primary: row, others: [] });
+  }
+  return [...byTicker.values()];
+}
+
+type SectorGroup = {
+  sector: string;
+  rows: StockAlerts[];
+  topScore: number;
+  triggers: number;
+};
+
+/** Stocks by sector: the most stocks first, then the best score; stocks keep the scanner's order. */
+function groupBySectorRows(stocks: StockAlerts[]): SectorGroup[] {
+  const groups = new Map<string, SectorGroup>();
+  for (const stock of stocks) {
+    const sector = sectorOf(stock.primary);
+    let group = groups.get(sector);
+    if (!group) {
+      group = { sector, rows: [], topScore: stock.primary.score, triggers: 0 };
+      groups.set(sector, group);
+    }
+    group.rows.push(stock);
+    group.topScore = Math.max(group.topScore, stock.primary.score);
+    if ([stock.primary, ...stock.others].some((row) => signalStatus(row) === "trigger")) group.triggers += 1;
+  }
+  return [...groups.values()].sort(
+    (a, b) =>
+      b.rows.length - a.rows.length ||
+      b.topScore - a.topScore ||
+      a.sector.localeCompare(b.sector),
+  );
+}
 
 function mergeSortedDates(existing: string[], additions: string[]): string[] {
   if (!additions.length) return existing;
@@ -158,6 +227,77 @@ function FnoStarMark({ show }: { show: boolean }) {
   return (
     <span title="F&O stock" aria-label="F&O stock">
       <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-400" aria-hidden />
+    </span>
+  );
+}
+
+function SectorGroupRows({
+  group,
+  collapsed,
+  onToggle,
+  renderRow,
+}: {
+  group: SectorGroup;
+  collapsed: boolean;
+  onToggle: () => void;
+  renderRow: (stock: StockAlerts) => ReactNode;
+}) {
+  return (
+    <>
+      <tr
+        className="cursor-pointer bg-surface/60 hover:bg-surface"
+        onClick={onToggle}
+        aria-expanded={!collapsed}
+      >
+        <td colSpan={5} className="border-y border-surface-border py-1">
+          <div className="flex items-center gap-2 text-data-sm">
+            <span className="w-3 text-slate-400" aria-hidden>
+              {collapsed ? "▸" : "▾"}
+            </span>
+            <span className="min-w-0 truncate font-semibold text-slate-100">{group.sector}</span>
+            <span className="shrink-0 tabular-nums text-slate-400">
+              {group.rows.length} {group.rows.length === 1 ? "stock" : "stocks"}
+            </span>
+            {group.triggers > 0 && (
+              <span className="shrink-0 tabular-nums text-emerald-300">{group.triggers} trigger</span>
+            )}
+            <span className="ml-auto shrink-0 tabular-nums text-slate-300" title="Best score in the sector">
+              Top {formatScore(group.topScore)}
+            </span>
+          </div>
+        </td>
+      </tr>
+      {!collapsed && group.rows.map(renderRow)}
+    </>
+  );
+}
+
+const ODDS_BASIS: Record<ScannerOdds["basis"], string> = {
+  pattern_status_score: "same pattern, status and score band",
+  pattern_status: "same pattern and status",
+  pattern: "same pattern",
+};
+
+function oddsTitle(odds: ScannerOdds): string {
+  return (
+    `${odds.sample.toLocaleString()} past alerts (${ODDS_BASIS[odds.basis]}): ` +
+    `+${odds.target_atr}×ATR came before −${odds.stop_atr}×ATR within ${odds.horizon} sessions ` +
+    `in ${odds.up_pct}%, the stop came first in ${odds.down_pct}%, neither in ${odds.none_pct}%.`
+  );
+}
+
+function OddsCell({ odds }: { odds: ScannerOdds | null | undefined }) {
+  if (!odds) {
+    return (
+      <span className="text-slate-500" title="Too few past alerts like this one to estimate">
+        —
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex gap-1 whitespace-nowrap tabular-nums" title={oddsTitle(odds)}>
+      <span className="text-emerald-300">↑{odds.up_pct.toFixed(0)}</span>
+      <span className="text-rose-300">↓{odds.down_pct.toFixed(0)}</span>
     </span>
   );
 }
@@ -301,7 +441,6 @@ function foGateDisplay(row: ScannerPatternSignal): {
 export function MomentumScannerPage() {
   const initialPrefs = loadUiPrefs(SCANNER_PREFS_KEY, DEFAULT_SCANNER_PREFS);
   const [stats, setStats] = useState<Awaited<ReturnType<typeof fetchTimelineStats>> | null>(null);
-  const [sectors, setSectors] = useState<string[]>([]);
   const [scanDates, setScanDates] = useState<string[]>([]);
   const [refinedScanDates, setRefinedScanDates] = useState<string[]>([]);
   const [tradeDate, setTradeDate] = useState(initialPrefs.tradeDate);
@@ -311,7 +450,12 @@ export function MomentumScannerPage() {
   const [pattern, setPattern] = useState<ScannerPatternId | typeof ALL_FILTER>(
     (initialPrefs.pattern as ScannerPatternId | typeof ALL_FILTER) || ALL_FILTER,
   );
-  const [sector, setSector] = useState(initialPrefs.sector || ALL_FILTER);
+  const [selectedSectors, setSelectedSectors] = useState<string[]>(
+    Array.isArray(initialPrefs.sectors) ? initialPrefs.sectors.filter((s) => typeof s === "string") : [],
+  );
+  const selectedSectorSet = useMemo(() => new Set(selectedSectors), [selectedSectors]);
+  /** Every alert for the query before the sector filter: the sector menu's counts. */
+  const [sectorPool, setSectorPool] = useState<ScannerPatternSignal[]>([]);
   const [fnoGroup, setFnoGroup] = useState<FnoGroupFilter>(
     initialPrefs.fnoGroup === "fno" || initialPrefs.fnoGroup === "non_fno"
       ? initialPrefs.fnoGroup
@@ -327,6 +471,8 @@ export function MomentumScannerPage() {
   const [fundamentallyStrongOnly, setFundamentallyStrongOnly] = useState(
     Boolean(initialPrefs.fundamentallyStrongOnly),
   );
+  const [groupBySector, setGroupBySector] = useState(Boolean(initialPrefs.groupBySector));
+  const [collapsedSectors, setCollapsedSectors] = useState<Set<string>>(() => new Set());
   const [strongSymbols, setStrongSymbols] = useState<string[]>([]);
   const strongSymbolSet = useMemo(() => new Set(strongSymbols), [strongSymbols]);
   const [page, setPage] = useState(0);
@@ -429,7 +575,7 @@ export function MomentumScannerPage() {
   const filtersActive =
     earlySetupMode ||
     pattern !== ALL_FILTER ||
-    sector !== ALL_FILTER ||
+    selectedSectors.length > 0 ||
     fnoGroup !== "all" ||
     minScoreNum > 0 ||
     triggeredOnly ||
@@ -441,7 +587,6 @@ export function MomentumScannerPage() {
   const resultsQuery = useMemo(() => {
     const shared = {
       tradeDate,
-      sector: sector === ALL_FILTER ? undefined : sector,
       macroPassOnly,
       fundamentalPassOnly,
     };
@@ -467,7 +612,6 @@ export function MomentumScannerPage() {
     };
   }, [
     tradeDate,
-    sector,
     macroPassOnly,
     fundamentalPassOnly,
     earlySetupMode,
@@ -478,13 +622,11 @@ export function MomentumScannerPage() {
   ]);
 
   const loadMeta = useCallback(async () => {
-    const [statsRes, sectorsRes, datesRes] = await Promise.all([
+    const [statsRes, datesRes] = await Promise.all([
       fetchTimelineStats(),
-      fetchTimelineSectors(),
       fetchScannerDates(),
     ]);
     setStats(statsRes);
-    setSectors(sectorsRes.sectors);
     setScanDates(datesRes.dates);
     setRefinedScanDates(datesRes.refined_dates ?? []);
     setTradeDate((current) => {
@@ -593,7 +735,11 @@ export function MomentumScannerPage() {
     page,
   ]);
 
-  const applyClientFilters = useCallback(
+  const clientFilterActive =
+    fnoGroup !== "all" || fundamentallyStrongOnly || selectedSectors.length > 0;
+
+  /** Listing and fundamentals filters: everything client-side except the sectors. */
+  const applyListingFilters = useCallback(
     (items: ScannerPatternSignal[]) => {
       let next = items;
       if (fnoGroup !== "all") {
@@ -614,9 +760,26 @@ export function MomentumScannerPage() {
     [fnoGroup, fnoSymbolSet, fundamentallyStrongOnly, strongSymbolSet],
   );
 
+  const applyClientFilters = useCallback(
+    (items: ScannerPatternSignal[]) => {
+      const next = applyListingFilters(items);
+      return selectedSectorSet.size ? next.filter((row) => selectedSectorSet.has(sectorOf(row))) : next;
+    },
+    [applyListingFilters, selectedSectorSet],
+  );
+
+  const sectorOptions = useMemo(() => {
+    const options = sectorCounts(applyListingFilters(sectorPool));
+    // A chosen sector with no alerts on this date stays listed so it can be cleared.
+    for (const name of selectedSectors) {
+      if (!options.some((option) => option.name === name)) options.push({ name, count: 0 });
+    }
+    return options;
+  }, [applyListingFilters, sectorPool, selectedSectors]);
+
   const fetchResultsPage = useCallback(async (pageOverride?: number) => {
     const activePage = pageOverride ?? page;
-    const needsClientFilter = fnoGroup !== "all" || fundamentallyStrongOnly;
+    const needsClientFilter = clientFilterActive;
     if (!needsClientFilter) {
       return fetchScannerResults({
         ...resultsQuery,
@@ -624,7 +787,7 @@ export function MomentumScannerPage() {
         offset: activePage * PAGE_SIZE,
       });
     }
-    // F&O / strong membership is known client-side — fetch a wide window then filter/paginate.
+    // F&O / strong membership and the sectors are filtered client-side — fetch a wide window then filter/paginate.
     const full = await fetchScannerResults({
       ...resultsQuery,
       limit: 2000,
@@ -637,7 +800,7 @@ export function MomentumScannerPage() {
       total: filtered.length,
       results: filtered.slice(offset, offset + PAGE_SIZE),
     };
-  }, [resultsQuery, page, fnoGroup, fundamentallyStrongOnly, applyClientFilters]);
+  }, [resultsQuery, page, clientFilterActive, applyClientFilters]);
 
   const handleSyncFundamentals = useCallback(async () => {
     if (!selectedRow) return;
@@ -684,7 +847,7 @@ export function MomentumScannerPage() {
         }
       }
 
-      if (fnoGroup !== "all" || fundamentallyStrongOnly) {
+      if (clientFilterActive) {
         const full = await fetchScannerResults({
           ...resultsQuery,
           limit: 2000,
@@ -735,7 +898,7 @@ export function MomentumScannerPage() {
     tradeDate,
     pattern,
     minScoreNum,
-    sector,
+    selectedSectors,
     triggeredOnly,
     setupOnly,
     macroPassOnly,
@@ -802,7 +965,7 @@ export function MomentumScannerPage() {
       tradeDate,
       scanMode,
       pattern,
-      sector,
+      sectors: selectedSectors,
       fnoGroup,
       minScore,
       triggeredOnly,
@@ -810,12 +973,13 @@ export function MomentumScannerPage() {
       macroPassOnly,
       fundamentalPassOnly,
       fundamentallyStrongOnly,
+      groupBySector,
     } satisfies ScannerUiPrefs);
   }, [
     tradeDate,
     scanMode,
     pattern,
-    sector,
+    selectedSectors,
     fnoGroup,
     minScore,
     triggeredOnly,
@@ -823,6 +987,7 @@ export function MomentumScannerPage() {
     macroPassOnly,
     fundamentalPassOnly,
     fundamentallyStrongOnly,
+    groupBySector,
   ]);
 
   useEffect(() => {
@@ -858,7 +1023,7 @@ export function MomentumScannerPage() {
   }, [
     tradeDate,
     pattern,
-    sector,
+    selectedSectors,
     fnoGroup,
     minScore,
     triggeredOnly,
@@ -881,11 +1046,48 @@ export function MomentumScannerPage() {
     resultsQuery,
     fnoGroup,
     fundamentallyStrongOnly,
+    selectedSectors,
     fnoSymbols.length,
     strongSymbols.length,
   ]);
 
-  const totalPages = useMemo(() => Math.max(1, Math.ceil(total / PAGE_SIZE)), [total]);
+  // The sector menu counts every alert the other filters leave, whichever sectors are picked.
+  useEffect(() => {
+    if (bootLoading || !tradeDate || filterInvalid) return;
+    let cancelled = false;
+    fetchScannerResults({ ...resultsQuery, limit: 2000, offset: 0 })
+      .then((full) => {
+        if (!cancelled) setSectorPool(full.results);
+      })
+      .catch(() => {
+        if (!cancelled) setSectorPool([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bootLoading, tradeDate, filterInvalid, resultsQuery]);
+
+  // One row per stock across every match (the export set), paged here rather than by the server.
+  const stocks = useMemo(() => combineByTicker(exportRows.length ? exportRows : rows), [exportRows, rows]);
+  const totalPages = useMemo(() => Math.max(1, Math.ceil(stocks.length / PAGE_SIZE)), [stocks.length]);
+  const pageStocks = useMemo(
+    () => stocks.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE),
+    [stocks, page],
+  );
+  const sectorGroups = useMemo(
+    () => (groupBySector ? groupBySectorRows(stocks) : []),
+    [groupBySector, stocks],
+  );
+  const toggleSectorCollapsed = useCallback((name: string) => {
+    setCollapsedSectors((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  }, []);
+  const allSectorsCollapsed =
+    sectorGroups.length > 0 && sectorGroups.every((group) => collapsedSectors.has(group.sector));
   const exportJson = useMemo(
     () => (exportRows.length ? scannerToExportJson(exportRows) : "[]"),
     [exportRows],
@@ -996,7 +1198,7 @@ export function MomentumScannerPage() {
   }, [showVcpOverlay, selectedRow, chartHistory]);
 
   const activeFilterCount = [
-    sector !== ALL_FILTER,
+    selectedSectors.length > 0,
     fnoGroup !== "all",
     !earlySetupMode && triggeredOnly,
     !earlySetupMode && setupOnly,
@@ -1006,13 +1208,112 @@ export function MomentumScannerPage() {
   ].filter(Boolean).length;
 
   const resetFilters = () => {
-    setSector(ALL_FILTER);
+    setSelectedSectors([]);
     setFnoGroup("all");
     setTriggeredOnly(false);
     setSetupOnly(false);
     setMacroPassOnly(false);
     setFundamentallyStrongOnly(false);
     setFundamentalPassOnly(false);
+  };
+
+  const renderRow = ({ ticker, primary: row, others }: StockAlerts) => {
+    const isSelected = selectedRow?.ticker === ticker;
+    const status = signalStatus(row);
+    const timing = timingClassFromRow(row);
+    const pre20d = pre20dReturnFromRow(row);
+    const fundPass = fundamentalPassFromRow(row);
+    const movePct = signalDayMovePct(row);
+    const isFno = fnoSymbolSet.has(row.ticker);
+    return (
+      <tr
+        key={ticker}
+        onClick={() => loadChart(row)}
+        className={`dt-row ${isSelected ? "dt-selected" : ""}`}
+      >
+        <td className="max-w-[14rem]">
+          <div className="flex items-center gap-1">
+            <span className="ticker">{row.ticker}</span>
+            <FnoStarMark show={isFno} />
+            {(fundamentalStrongFromDetails(row.details) === true ||
+              strongSymbolSet.has(row.ticker.toUpperCase())) && (
+              <span
+                className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1 text-[10px] font-semibold leading-[14px] text-emerald-200"
+                title={FUNDAMENTALLY_STRONG_TOOLTIP}
+              >
+                Strong
+              </span>
+            )}
+          </div>
+          <div className="mt-0.5 flex min-w-0 items-center gap-1">
+            {row.sector && !groupBySector && (
+              <Clip className="min-w-0 flex-1 text-data-xs text-slate-400">{row.sector}</Clip>
+            )}
+            <span className="flex shrink-0 gap-0.5">
+              <GatePill kind="macro" pass={row.macro_pass} />
+              <GatePill kind="fund" pass={fundPass} />
+              {isFno && (() => {
+                const fo = foGateDisplay(row);
+                return (
+                  <GatePill
+                    kind="fo"
+                    pass={fo.pass}
+                    stateOverride={fo.state}
+                    titleOverride={fo.title}
+                  />
+                );
+              })()}
+            </span>
+          </div>
+        </td>
+        <td className="max-w-[10rem] text-slate-200">
+          <Clip>{SCANNER_PATTERN_LABELS[row.pattern_type]}</Clip>
+          <div className="mt-0.5 flex flex-nowrap gap-0.5">
+            <StatusBadge status={status} />
+            <TimingBadge timing={timing} />
+          </div>
+          {others.length > 0 && (
+            <div className="mt-0.5 flex flex-wrap gap-0.5">
+              {others.map((other) => {
+                const shown = isSelected && selectedRow?.pattern_type === other.pattern_type;
+                return (
+                  <button
+                    type="button"
+                    key={other.pattern_type}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      void loadChart(other);
+                    }}
+                    title={`Also ${SCANNER_PATTERN_LABELS[other.pattern_type]} · ${statusLabel(signalStatus(other))} · score ${formatScore(other.score)}${
+                      other.odds ? ` · ↑ ${other.odds.up_pct.toFixed(0)}% ↓ ${other.odds.down_pct.toFixed(0)}%` : ""
+                    }`}
+                    className={`whitespace-nowrap rounded border px-1 text-[10px] leading-[14px] ${
+                      shown
+                        ? "border-accent/50 bg-accent/15 text-sky-200"
+                        : "border-surface-border text-slate-300 hover:text-slate-100"
+                    }`}
+                  >
+                    + {PATTERN_FILTER_LABELS[other.pattern_type]} {formatScore(other.score)}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </td>
+        <td className="text-right">
+          <PctCell value={pre20d} />
+        </td>
+        <td className="text-right">
+          <PctCell value={movePct} />
+        </td>
+        <td className="num text-right text-data-md text-slate-100">
+          {formatScore(row.score)}
+          <div className="mt-0.5 text-[10px] leading-[14px]">
+            <OddsCell odds={row.odds} />
+          </div>
+        </td>
+      </tr>
+    );
   };
 
   return (
@@ -1030,9 +1331,9 @@ export function MomentumScannerPage() {
           <div className="space-y-1">
             <MomentumScannerFilters
               earlySetupMode={earlySetupMode}
-              sectors={sectors}
-              sector={sector}
-              setSector={setSector}
+              sectors={sectorOptions}
+              selectedSectors={selectedSectors}
+              setSelectedSectors={setSelectedSectors}
               fnoGroup={fnoGroup}
               setFnoGroup={setFnoGroup}
               triggeredOnly={triggeredOnly}
@@ -1212,10 +1513,40 @@ export function MomentumScannerPage() {
                   ? "Loading…"
                   : !hasLoaded
                     ? "Load results or run a scan"
-                    : `${total.toLocaleString()} matches · ${tradeDate}`}
+                    : groupBySector && sectorGroups.length
+                      ? `${stocks.length.toLocaleString()} stocks · ${total.toLocaleString()} alerts · ${sectorGroups.length} sectors · ${tradeDate}`
+                      : `${stocks.length.toLocaleString()} stocks · ${total.toLocaleString()} alerts · ${tradeDate}`}
               </span>
             </div>
-            {hasLoaded && totalPages > 1 && (
+            <div className="flex shrink-0 items-center gap-1 text-data-xs text-slate-300">
+              {groupBySector && sectorGroups.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCollapsedSectors(
+                      allSectorsCollapsed ? new Set() : new Set(sectorGroups.map((group) => group.sector)),
+                    )
+                  }
+                  className="rounded border border-surface-border px-1.5 leading-5 hover:text-slate-100"
+                >
+                  {allSectorsCollapsed ? "Expand all" : "Collapse all"}
+                </button>
+              )}
+              <button
+                type="button"
+                aria-pressed={groupBySector}
+                onClick={() => setGroupBySector((value) => !value)}
+                title="Group the alerts by sector"
+                className={`rounded border px-1.5 leading-5 ${
+                  groupBySector
+                    ? "border-accent/50 bg-accent/15 text-sky-200"
+                    : "border-surface-border hover:text-slate-100"
+                }`}
+              >
+                By sector
+              </button>
+            </div>
+            {hasLoaded && totalPages > 1 && !groupBySector && (
               <div className="flex shrink-0 items-center gap-1 text-data-xs text-slate-300">
                 <button
                   type="button"
@@ -1255,7 +1586,12 @@ export function MomentumScannerPage() {
                   <th title="Pattern · status · timing">Pattern / signal</th>
                   <th className="text-right" title="Return over the 20 sessions before the signal">20d</th>
                   <th className="text-right" title="Signal-day move">Move</th>
-                  <th className="text-right">Score</th>
+                  <th
+                    className="text-right"
+                    title="Pattern score; below it, how often similar past alerts went up 2×ATR before falling 1×ATR (↑), or the reverse (↓), within 20 sessions"
+                  >
+                    Score
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -1303,74 +1639,22 @@ export function MomentumScannerPage() {
                     </td>
                   </tr>
                 ) : (
-                  rows.map((row) => {
-                    const isSelected = selectedRow?.ticker === row.ticker && selectedRow?.pattern_type === row.pattern_type;
-                    const status = signalStatus(row);
-                    const timing = timingClassFromRow(row);
-                    const pre20d = pre20dReturnFromRow(row);
-                    const fundPass = fundamentalPassFromRow(row);
-                    const movePct = signalDayMovePct(row);
-                    const isFno = fnoSymbolSet.has(row.ticker);
-                    return (
-                      <tr
-                        key={`${row.ticker}-${row.pattern_type}`}
-                        onClick={() => loadChart(row)}
-                        className={`dt-row ${isSelected ? "dt-selected" : ""}`}
-                      >
-                        <td className="max-w-[14rem]">
-                          <div className="flex items-center gap-1">
-                            <span className="ticker">{row.ticker}</span>
-                            <FnoStarMark show={isFno} />
-                            {(fundamentalStrongFromDetails(row.details) === true ||
-                              strongSymbolSet.has(row.ticker.toUpperCase())) && (
-                              <span
-                                className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1 text-[10px] font-semibold leading-[14px] text-emerald-200"
-                                title={FUNDAMENTALLY_STRONG_TOOLTIP}
-                              >
-                                Strong
-                              </span>
-                            )}
-                          </div>
-                          <div className="mt-0.5 flex min-w-0 items-center gap-1">
-                            {row.sector && (
-                              <Clip className="min-w-0 flex-1 text-data-xs text-slate-400">{row.sector}</Clip>
-                            )}
-                            <span className="flex shrink-0 gap-0.5">
-                              <GatePill kind="macro" pass={row.macro_pass} />
-                              <GatePill kind="fund" pass={fundPass} />
-                              {isFno && (() => {
-                                const fo = foGateDisplay(row);
-                                return (
-                                  <GatePill
-                                    kind="fo"
-                                    pass={fo.pass}
-                                    stateOverride={fo.state}
-                                    titleOverride={fo.title}
-                                  />
-                                );
-                              })()}
-                            </span>
-                          </div>
-                        </td>
-                        <td className="max-w-[10rem] text-slate-200">
-                          <Clip>{SCANNER_PATTERN_LABELS[row.pattern_type]}</Clip>
-                          <div className="mt-0.5 flex flex-nowrap gap-0.5">
-                            <StatusBadge status={status} />
-                            <TimingBadge timing={timing} />
-                          </div>
-                        </td>
-                        <td className="text-right">
-                          <PctCell value={pre20d} />
-                        </td>
-                        <td className="text-right">
-                          <PctCell value={movePct} />
-                        </td>
-                        <td className="num text-right text-data-md text-slate-100">
-                          {formatScore(row.score)}
-                        </td>
-                      </tr>
-                    );
-                  })
+                  groupBySector ? (
+                    sectorGroups.map((group) => {
+                      const collapsed = collapsedSectors.has(group.sector);
+                      return (
+                        <SectorGroupRows
+                          key={group.sector}
+                          group={group}
+                          collapsed={collapsed}
+                          onToggle={() => toggleSectorCollapsed(group.sector)}
+                          renderRow={renderRow}
+                        />
+                      );
+                    })
+                  ) : (
+                    pageStocks.map(renderRow)
+                  )
                 )}
               </tbody>
             </table>

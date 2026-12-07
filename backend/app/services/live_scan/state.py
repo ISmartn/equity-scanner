@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Iterable
+from typing import Any, Iterable, NamedTuple
 
 from .clocks import (
     absolute_minute,
@@ -37,6 +37,9 @@ from .ticks import TickGuard, sane_atp, spike_band
 from .volume_profile import VolumeProfile
 
 _MINUTE_HISTORY = 20
+_BAR_HISTORY = 90
+# A tape-only future keeps the whole session's bars: the Order Flow page reads its cumulative delta from the open.
+_TAPE_BAR_HISTORY = 400
 _LTT_MAX_SKEW_SEC = 120.0
 _PARTIAL_JOIN_SEC = 5.0
 _SEAL_GRACE_SEC = 2.0
@@ -50,6 +53,33 @@ def _minute_weights(profile: VolumeProfile, cash: "QuoteView", tick_at: float | 
     return [profile.minute_intensity(index) for index in cash.minute_index]
 
 
+def _spread_pct(view: "QuoteView") -> float | None:
+    if view.bid > 0 and view.ask >= view.bid:
+        mid = (view.bid + view.ask) / 2.0
+        return (view.ask - view.bid) / mid * 100.0 if mid else None
+    return None
+
+
+def _sign_print(state: "SymbolLiveState", price: float, bid: float, ask: float) -> None:
+    """Quote rule first (at or through the ask buys, at or through the bid sells), then the tick rule.
+
+    The feed carries no aggressor flag, so this is an estimate of delta, not a count of it.
+    """
+    if ask > 0 and price >= ask:
+        sign = 1
+    elif bid > 0 and price <= bid:
+        sign = -1
+    elif state.trade_price > 0 and price > state.trade_price:
+        sign = 1
+    elif state.trade_price > 0 and price < state.trade_price:
+        sign = -1
+    else:
+        sign = state.last_sign
+    state.trade_price = price
+    state.last_sign = sign
+    state.minute_delta += sign * state.tick_volume
+
+
 def _mark_minute(state: "SymbolLiveState", price: float) -> None:
     if state.minute_open <= 0:
         state.minute_open = state.minute_high = state.minute_low = price
@@ -58,6 +88,21 @@ def _mark_minute(state: "SymbolLiveState", price: float) -> None:
         state.minute_high = price
     if price < state.minute_low:
         state.minute_low = price
+
+
+class MinuteBar(NamedTuple):
+    """One sealed session minute. ``delta`` is buy-initiated minus sell-initiated volume;
+    ``vwap`` is the exchange average price at the close; ``oi`` is set on futures only."""
+
+    index: int
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: int
+    vwap: float
+    delta: int
+    oi: float
 
 
 @dataclass(slots=True)
@@ -104,6 +149,11 @@ class QuoteView:
     minute_history: tuple[int, ...]
     minute_index: tuple[int, ...]
     last_tick_at: float | None
+    bid_qty: float = 0.0
+    ask_qty: float = 0.0
+    tbq: float = 0.0
+    tsq: float = 0.0
+    bars: tuple[MinuteBar, ...] = ()
 
 
 @dataclass(slots=True)
@@ -149,6 +199,18 @@ class SymbolLiveState:
     history_index: tuple[int, ...] = ()
     last_minute_volume: int | None = None
     window: PathWindow | None = None
+    bid_qty: float = 0.0
+    ask_qty: float = 0.0
+    tbq: float = 0.0
+    tsq: float = 0.0
+    # Signed volume of the open minute, and the sign of the last classified print.
+    minute_delta: int = 0
+    tick_volume: int = 0
+    last_sign: int = 0
+    trade_price: float = 0.0
+    bars: deque[MinuteBar] = field(default_factory=lambda: deque(maxlen=_BAR_HISTORY))
+    # Rebuilt only when a minute seals, so publishing a view stays a reference copy.
+    bars_view: tuple[MinuteBar, ...] = ()
 
     def view(self) -> QuoteView:
         return QuoteView(
@@ -173,6 +235,11 @@ class SymbolLiveState:
             minute_history=self.history_volumes,
             minute_index=self.history_index,
             last_tick_at=self.last_tick_at,
+            bid_qty=self.bid_qty,
+            ask_qty=self.ask_qty,
+            tbq=self.tbq,
+            tsq=self.tsq,
+            bars=self.bars_view,
         )
 
 
@@ -201,7 +268,10 @@ class LiveBook:
         contexts: dict[str, SymbolContext],
         *,
         profile: VolumeProfile | None = None,
+        tape_futures: Iterable[tuple[str, str]] = (),
     ) -> None:
+        """``tape_futures`` is ``(symbol, instrument_key)`` pairs streamed for their tape only: they tick and
+        seal bars like any future, but are in no pair, so no board, count or session row sees them."""
         self.profile = profile or VolumeProfile.default()
         self._by_key: dict[str, SymbolLiveState] = {}
         self._pairs: dict[str, SymbolPair] = {}
@@ -234,6 +304,16 @@ class LiveBook:
                 )
                 self._by_key[context.future_key] = future
             self._pairs[context.symbol] = SymbolPair(context=context, cash=cash, future=future)
+        for symbol, key in tape_futures:
+            if key in self._by_key:
+                continue
+            self._by_key[key] = SymbolLiveState(
+                instrument_key=key,
+                symbol=symbol,
+                kind="future",
+                guard=TickGuard(spike_band(None)),
+                bars=deque(maxlen=_TAPE_BAR_HISTORY),
+            )
         self._view = {key: state.view() for key, state in self._by_key.items()}
         self._key_list = tuple(self._by_key)
 
@@ -349,6 +429,7 @@ class LiveBook:
         minute = absolute_minute(tick_at)
         vtt = parsed.get("vtt")
         traded = True
+        state.tick_volume = 0
         if vtt is not None:
             traded = self._note_volume(state, int(vtt), minute, tick_at, bars, resync)
 
@@ -365,22 +446,36 @@ class LiveBook:
         if day_low:
             low = float(day_low)
             state.day_low = low if state.day_low <= 0 else min(state.day_low, low)
+        # The quote standing before this print classifies it.
+        quote_bid, quote_ask = state.bid, state.ask
         bid = parsed.get("bid")
         ask = parsed.get("ask")
         if bid and ask and ask >= bid:
             state.bid = float(bid)
             state.ask = float(ask)
+            state.bid_qty = float(parsed.get("bid_qty") or 0.0)
+            state.ask_qty = float(parsed.get("ask_qty") or 0.0)
+        tbq = parsed.get("tbq")
+        tsq = parsed.get("tsq")
+        if tbq is not None and tsq is not None:
+            state.tbq = float(tbq)
+            state.tsq = float(tsq)
 
         ltp = parsed.get("ltp")
         if ltp:
             price = float(ltp)
             reference = state.ltp or state.prev_close or None
+            accepted = False
             if price != state.ltp and state.guard.check(reference, price):
                 self._accept_price(state, price, tick_at, traded)
+                accepted = True
             elif price == state.ltp:
+                accepted = True
                 state.minute_close = price
                 if traded and 0 <= session_minute(tick_at) < session_length(tick_at):
                     _mark_minute(state, price)
+            if accepted and state.tick_volume > 0 and 0 <= session_minute(tick_at) < session_length(tick_at):
+                _sign_print(state, price, quote_bid, quote_ask)
 
         atp = parsed.get("atp")
         if atp:
@@ -483,6 +578,7 @@ class LiveBook:
         if minute > state.current_minute:
             self._roll(state, minute, minute_label(tick_at), bars)
         state.minute_volume += delta
+        state.tick_volume = delta
         return delta > 0
 
     def _roll(
@@ -513,6 +609,21 @@ class LiveBook:
                 }
             )
         session_index = (current % 1440) - open_minute_for_absolute(current)
+        if state.minute_open > 0:
+            state.bars.append(
+                MinuteBar(
+                    index=session_index,
+                    open=state.minute_open,
+                    high=state.minute_high,
+                    low=state.minute_low,
+                    close=state.minute_close or state.ltp,
+                    volume=finished,
+                    vwap=state.atp,
+                    delta=state.minute_delta,
+                    oi=state.oi,
+                )
+            )
+            state.bars_view = tuple(state.bars)
         # Partial minutes (joined late, or cut by a reconnect) undercount and stay
         # out of the burst baseline. Minutes with no prints are real zeros.
         if partial:
@@ -533,6 +644,7 @@ class LiveBook:
         state.minute_volume = 0
         state.minute_open = state.minute_high = state.minute_low = 0.0
         state.minute_partial = False
+        state.minute_delta = 0
         state.i1_volume = None
         self.stats.minutes_sealed += 1
 
@@ -548,10 +660,7 @@ class LiveBook:
             future = view.get(context.future_key) if context.future_key else None
             prev_close = cash.prev_close or context.prior_close or 0.0
             ltp = cash.ltp
-            spread_pct = None
-            if cash.bid > 0 and cash.ask >= cash.bid:
-                mid = (cash.bid + cash.ask) / 2.0
-                spread_pct = (cash.ask - cash.bid) / mid * 100.0 if mid else None
+            spread_pct = _spread_pct(cash)
             high = cash.session_high
             quotes.append(
                 {
@@ -613,6 +722,17 @@ class LiveBook:
                     "watch_days": context.watch_days,
                     "watch_first_seen": context.watch_first_seen,
                     "watch_weekly": context.watch_weekly,
+                    "bars": cash.bars,
+                    "fut_bars": future.bars if future else (),
+                    "fut_atp": future.atp if future else 0.0,
+                    "fut_spread_pct": _spread_pct(future) if future else None,
+                    "tbq": cash.tbq,
+                    "tsq": cash.tsq,
+                    "bid_qty": cash.bid_qty,
+                    "ask_qty": cash.ask_qty,
+                    "fo_ban": context.fo_ban,
+                    "swing_high_5": context.swing_high_5,
+                    "swing_low_5": context.swing_low_5,
                 }
             )
         return quotes

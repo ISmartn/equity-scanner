@@ -1,0 +1,42 @@
+{
+ "settings": {
+  "floorPct": 0.5,
+  "zoneSpanMinutes": 15,
+  "staleAfterMinutes": 60,
+  "strict": true
+ },
+ "sessions": [
+  {
+   "date": "2026-11-27",
+   "stocks": 197,
+   "triggers": 1474,
+   "spot": "logged readings",
+   "lastMinute": 1795772940000,
+   "coverage": 1
+  },
+  {
+   "date": "2026-11-30",
+   "stocks": 196,
+   "triggers": 1697,
+   "spot": "logged readings",
+   "lastMinute": 1796032800000,
+   "coverage": 1
+  },
+  {
+   "date": "2026-12-01",
+   "stocks": 188,
+   "triggers": 1084,
+   "spot": "logged readings",
+   "lastMinute": 1796117340000,
+   "coverage": 1
+  },
+  {
+   "date": "2026-12-02",
+   "stocks": 185,
+   "triggers": 644,
+   "spot": "market files",
+   "lastMinute": 1796186280000,
+   "coverage": 1
+  }
+ ]
+}

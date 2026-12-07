@@ -3,7 +3,7 @@ import { fmtPrice } from '@/order-flow/utils/formatters';
 import { useFlowFocus } from './flowFocus';
 import { SymbolMark } from '@/order-flow/components/common/SymbolMark';
 import { demoFeatured } from './demoFeatured';
-import { BuildMark, buildUpText, ChangeText, DotMeter, heatStyle, pctText, TickFlash, signedText, Spark, toneOf } from './FlowParts';
+import { BuildMark, buildUpText, ChangeText, DotMeter, heatStyle, pctText, RRMark, signedText, spotChange, toneOf } from './FlowParts';
 import { levelText, type FlowStock } from './marketFlowModel';
 
 export type HalfSide = 'bullish' | 'bearish';
@@ -76,7 +76,7 @@ export const FlowHalf = memo(function FlowHalf({ side, stocks, featured, holding
       {stocks.length === 0 ? (
         <p className="mf-half__empty">None {WORD[side]} more than {floorPct}%</p>
       ) : (
-        <div className="mf-tiles" ref={gridRef} role="group" aria-label={`${TITLE[side]}, ranked by move`}
+        <div className="mf-tiles" ref={gridRef} role="group" aria-label={`${TITLE[side]}, ranked by strength`}
           onPointerOver={over} onPointerOut={out} onKeyDown={onKeyDown}
           onFocus={event => { const symbol = symbolAt(event.target); if (symbol) focus.hoverSymbol(symbol, 'key'); }}
           onBlur={event => { if (!symbolAt(event.relatedTarget)) focus.hoverSymbol(null, 'key'); }}
@@ -102,7 +102,6 @@ const FlowTile = memo(function FlowTile({ stock, first, side, total }: { stock: 
   return (
     <button type="button" className={`mf-tile ${toneOf(stock)}${spot ? ' is-spot' : ''}`} data-tile="" data-sym={stock.symbol} data-sector={stock.sector}
       tabIndex={first ? 0 : -1} style={heatStyle(stock.changePct)} aria-label={label}>
-      <TickFlash value={stock.changePct} />
       <span className="mf-tile__row">
         <SymbolMark symbol={stock.symbol} kind={stock.kind} size={14} showTitle={false} className="mf-logo" />
         <span className="mf-tile__sym" data-ui-tip={stock.symbol} data-ui-tip-when="cut">{stock.symbol}</span>
@@ -111,19 +110,18 @@ const FlowTile = memo(function FlowTile({ stock, first, side, total }: { stock: 
       <span className="mf-tile__row">
         <ChangeText value={stock.changePct} className="mf-tile__pct" />
         <BuildMark stock={stock} />
-        <span className="mf-tile__spark">{spot ? <small>spot</small> : <Spark stock={stock} width={34} height={12} />}</span>
+        <RRMark stock={stock} />
+        {spot && <span className="mf-tile__spark"><small>spot</small></span>}
       </span>
     </button>
   );
 });
 
-/** A large card: the reading in full at a glance, with the day's line and the levels either side of spot. */
+/** A large card: the reading in full at a glance, with the levels either side of spot. */
 export const FlowCard = memo(function FlowCard({ stock, side, demo = false }: { stock: FlowStock; side: HalfSide; demo?: boolean }) {
   const focus = useFlowFocus();
-  const price = stock.fut?.price ?? stock.spot;
   return (
     <article className={`mf-card ${toneOf(stock)}${demo ? ' is-demo' : ''}`} data-sym={stock.symbol} data-sector={stock.sector} style={heatStyle(stock.changePct)}>
-      <TickFlash value={stock.changePct} />
       <button type="button" className="mf-card__main" aria-label={`${stock.symbol}: ${WORD[side]} ${pctText(Math.abs(stock.changePct ?? 0)).replace(/^\+/, '')}, ${buildUpText(stock)}. Open the detail.`}
         onPointerEnter={event => { if (event.pointerType !== 'touch') focus.hoverSymbol(stock.symbol, 'card'); }}
         onPointerLeave={event => { if (event.pointerType !== 'touch') focus.hoverSymbol(null, 'card'); }}
@@ -132,20 +130,20 @@ export const FlowCard = memo(function FlowCard({ stock, side, demo = false }: { 
         <span className="mf-card__head">
           <SymbolMark symbol={stock.symbol} kind={stock.kind} size={22} showTitle={false} className="mf-logo" />
           <b className="mf-card__sym">{stock.symbol}</b>
-          {demo && <span className="mf-demo" data-ui-tip="Demo: the line and futures figures are a sample until this stock's future is read">Demo</span>}
+          {demo && <span className="mf-demo" data-ui-tip="Demo: the futures figures are a sample until this stock's future is read">Demo</span>}
+          <RRMark stock={stock} />
           <DotMeter checks={stock.checks} count />
         </span>
         <span className="mf-card__figs">
           <ChangeText value={stock.changePct} className="mf-card__pct" />
           <span className="mf-card__meta">
-            <span className="mf-card__price">₹{fmtPrice(price)} <span className={`mf-tone is-${side}`}>{signedText(stock.fut?.priceChange)}</span></span>
+            <span className="mf-card__price">₹{fmtPrice(stock.spot)} <span className={`mf-tone is-${side}`}>{signedText(spotChange(stock))}</span></span>
             <span className={`mf-card__bu mf-tone is-${side}`}>{buildUpText(stock)}</span>
           </span>
         </span>
-        <span className="mf-card__spark"><Spark stock={stock} width={240} height={34} base zone fluid /></span>
         <span className="mf-card__levels">
           <span><i>Support</i><b>{stock.support ? levelText(stock.support.strike) : '—'}</b></span>
-          <span><i>Zone</i><b>{stock.zone ? `${fmtPrice(stock.zone.low)}–${fmtPrice(stock.zone.high)}` : '—'}</b></span>
+          <span><i>Fut zone</i><b>{stock.zone ? `${fmtPrice(stock.zone.low)}–${fmtPrice(stock.zone.high)}` : '—'}</b></span>
           <span><i>Resistance</i><b>{stock.resistance ? levelText(stock.resistance.strike) : '—'}</b></span>
         </span>
       </button>

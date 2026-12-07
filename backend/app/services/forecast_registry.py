@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import os
 
 import numpy as np
@@ -11,7 +12,8 @@ MODEL_META: dict[str, dict[str, str | bool]] = {
     "timesfm-2.5": {
         "label": "TimesFM 2.5 (Google zero-shot)",
         "description": "Latest Google foundation model with quantile uncertainty bands.",
-        "available": True,
+        # Slim server images leave torch and timesfm out.
+        "available": all(importlib.util.find_spec(name) for name in ("torch", "timesfm")),
     },
     "timesfm-fin": {
         "label": "TimesFM-Fin (PFN financial fine-tune)",
@@ -28,6 +30,10 @@ def normalize_model(value: str | None) -> ForecastModel:
     if raw in ("2.5", "timesfm-2.5", "timesfm25", "google"):
         return "timesfm-2.5"
     raise ValueError(f"Unknown forecast model: {value}. Use timesfm-2.5 or timesfm-fin.")
+
+
+def is_available(model: ForecastModel) -> bool:
+    return bool(MODEL_META[model]["available"])
 
 
 def list_models() -> list[dict]:

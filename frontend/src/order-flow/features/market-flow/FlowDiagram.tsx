@@ -1,10 +1,9 @@
 import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useReducedMotion } from 'motion/react';
 import { fmtPrice } from '@/order-flow/utils/formatters';
 import { candlesFromCloses, compressedScale, compressedTicks, drawnValues, gateRows, sCurve, sCurveOn } from './diagramModel';
 import { chartReach, chartSpan, endLabel, lineOf, MINUTE, namedLines, pathOf, provisionalLine, timeTicks, type FlowLine } from './flowChartModel';
 import { useFlowFocus, type FocusState } from './flowFocus';
-import { BuildMark, buildUpText, ChangeText, DotMeter, heatStyle, pctText, TickFlash, signedText, Spark, toneOf, windowCandles, shortSector } from './FlowParts';
+import { BuildMark, buildUpText, ChangeText, DotMeter, heatStyle, pctText, RRMark, signedText, Spark, spotChange, toneOf, windowCandles, shortSector } from './FlowParts';
 import { SymbolMark } from '@/order-flow/components/common/SymbolMark';
 import { FlowPopup } from './FlowPopup';
 import { demoFeatured } from './demoFeatured';
@@ -134,11 +133,6 @@ export const FlowDiagram = memo(function FlowDiagram({ flow, settings, status }:
 
 function DiagramBody({ flow, settings, status, W, H }: FlowDiagramProps & { W: number; H: number }) {
   const focus = useFlowFocus();
-  // Motion (owner, 26 Oct 2026: bring OrderBlock's animation in, in our
-  // theme): a halo at the origin, comets along the lead paths, a breathing
-  // "now" edge. SMIL motion cannot be stopped from CSS, so the comets are
-  // not drawn at all for a reader who asked for reduced motion.
-  const calm = useReducedMotion() ?? false;
   const pathId = `mf-lead-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const layout = useMemo(() => diagramLayout(W, H), [W, H]);
   const { xT0, xT1, gateL, gateR, plotTop, plotBottom, zeroY } = layout;
@@ -255,16 +249,6 @@ function DiagramBody({ flow, settings, status, W, H }: FlowDiagramProps & { W: n
     }
     return out;
   }, [lines, keep, index, bySymbol, paths]);
-  // The streams: light that runs from each line's end through its tunnel and on to its tile.
-  const streams = useMemo(() => {
-    const out = { up: '', down: '' };
-    for (const item of lines) {
-      const t = tone(bySymbol.get(item.symbol));
-      if (t === 'flat') continue;
-      out[t] += (paths.runIn.get(item.symbol) ?? '') + (paths.conn.get(item.symbol) ?? '');
-    }
-    return out;
-  }, [lines, paths, bySymbol]);
   const connectors = useMemo(() => {
     const out = { up: '', down: '' };
     for (const [symbol, d] of paths.conn) out[tone(bySymbol.get(symbol)) === 'down' ? 'down' : 'up'] += d;
@@ -416,21 +400,6 @@ function DiagramBody({ flow, settings, status, W, H }: FlowDiagramProps & { W: n
           <path className="mf-dg__conn is-down" d={connectors.down} />
         </g>
       </svg>
-      {/* What moves lives in its own layer, so a frame repaints the light, not the thousands of lines under it. */}
-      {!calm && (
-        <svg className="mf-dg__under mf-dg__motion" width={W} height={H} aria-hidden="true">
-          <path className="mf-dg__stream is-up" d={streams.up} />
-          <path className="mf-dg__stream is-down" d={streams.down} />
-          {/* A comet runs each lead path, from the open to its tile, at its own pace. */}
-          {[...named.down, ...named.up].map((stock, i) => (
-            <circle key={stock.symbol} className={`mf-dg__comet is-${tone(stock)}`} r="2.4">
-              <animateMotion dur={`${7 + (i % 4) * 1.3}s`} begin={`${-((i * 1.7) % 7).toFixed(1)}s`} repeatCount="indefinite" calcMode="linear">
-                <mpath href={`#${pathId}-${i}`} />
-              </animateMotion>
-            </circle>
-          ))}
-        </svg>
-      )}
       <svg className="mf-dg__under mf-dg__frame" width={W} height={H} aria-hidden="true">
         <GateFrame x0={gateL} x1={gateR} top={plotTop} upEnd={gate.upEnd} downStart={gate.downStart} bottom={plotBottom} />
         <g className="mf-dg__dots">
@@ -631,7 +600,7 @@ const DiagramTiles = memo(function DiagramTiles({ side, stocks, boxes, total }: 
   const focus = useFlowFocus();
   const symbolAt = (target: EventTarget | null) => (target as HTMLElement | null)?.closest<HTMLElement>('[data-tile]')?.dataset.sym ?? null;
   return (
-    <div className="mf-dg-tiles" role="group" aria-label={`${side === 'bullish' ? 'Bullish' : 'Bearish'}, ranked by move`}
+    <div className="mf-dg-tiles" role="group" aria-label={`${side === 'bullish' ? 'Bullish' : 'Bearish'}, ranked by strength`}
       onPointerOver={event => { if (event.pointerType === 'touch') return; const s = symbolAt(event.target); if (s) focus.hoverSymbol(s, 'tile'); }}
       onPointerOut={event => { if (event.pointerType === 'touch') return; if (!symbolAt(event.relatedTarget)) focus.hoverSymbol(null, 'tile'); }}
       onFocus={event => { const s = symbolAt(event.target); if (s) focus.hoverSymbol(s, 'key'); }}
@@ -661,10 +630,9 @@ const DiagramTiles = memo(function DiagramTiles({ side, stocks, boxes, total }: 
           <button key={slot} type="button" className={`mf-tile is-dg ${toneOf(stock)}${spot ? ' is-spot' : ''}${inline ? ' is-inline' : ''}`} data-tile="" data-sym={stock.symbol} data-sector={stock.sector}
             tabIndex={slot === 0 ? 0 : -1} style={{ left: b.x, top: b.y, width: b.w, height: b.h, '--i': slot, ...heatStyle(stock.changePct) } as React.CSSProperties}
             aria-label={`${stock.symbol}, ${side === 'bullish' ? 'up' : 'down'} ${pctText(Math.abs(stock.changePct ?? 0)).replace(/^\+/, '')}${spot ? ' on the spot' : ''}, ${buildUpText(stock)}, rank ${stock.rank} of ${total}`}>
-            <TickFlash value={stock.changePct} />
             <span className="mf-tile__main">
               <span className="mf-tile__id"><SymbolMark symbol={stock.symbol} kind={stock.kind} size={14} showTitle={false} className="mf-logo" /><span className="mf-tile__sym" data-ui-tip={stock.symbol} data-ui-tip-when="cut">{stock.symbol}</span></span>
-              <span className="mf-tile__row"><ChangeText value={stock.changePct} className="mf-tile__pct" /><BuildMark stock={stock} />{inline && <MiniProfile stock={stock} height={14} />}</span>
+              <span className="mf-tile__row"><ChangeText value={stock.changePct} className="mf-tile__pct" /><BuildMark stock={stock} /><RRMark stock={stock} />{inline && <MiniProfile stock={stock} height={14} />}</span>
               {b.h >= 58 && <span className={`mf-tile__bu mf-tone is-${side}`}>{spot ? 'Spot only' : buildUpText(stock)}</span>}
               {b.h >= 72 && !spot && <Spark stock={stock} width={b.w - 46} height={12} />}
             </span>
@@ -725,7 +693,6 @@ const TallTile = memo(function TallTile({ stock, side, box, demo = false }: { st
       onPointerEnter={event => { if (event.pointerType !== 'touch') focus.hoverSymbol(stock.symbol, 'card'); }}
       onPointerLeave={event => { if (event.pointerType !== 'touch') focus.hoverSymbol(null, 'card'); }}
       onClick={() => focus.togglePin(stock.symbol, 'card')}>
-      <TickFlash value={stock.changePct} />
       <span className="mf-tall__head">
         <span className="mf-tall__id"><SymbolMark symbol={stock.symbol} kind={stock.kind} size={18} showTitle={false} className="mf-logo" /><b className="mf-tall__sym">{stock.symbol}</b></span>
         <span className="mf-tall__row"><ChangeText value={stock.changePct} /><DotMeter checks={stock.checks} /></span>
@@ -766,7 +733,6 @@ const DiagramCard = memo(function DiagramCard({ stock, side, box, demo = false }
   const compact = box.h < 172;
   return (
     <article className={`mf-dgcard ${toneOf(stock)}${demo ? ' is-demo' : ''}`} data-sym={stock.symbol} data-sector={stock.sector} style={{ left: box.x, top: box.y, width: box.w, height: box.h, ...heatStyle(stock.changePct) }}>
-      <TickFlash value={stock.changePct} />
       <button type="button" className="mf-dgcard__main" aria-label={`${stock.symbol}: ${pctText(stock.changePct)}, ${buildUpText(stock)}. Open the detail.`}
         onPointerEnter={event => { if (event.pointerType !== 'touch') focus.hoverSymbol(stock.symbol, 'card'); }}
         onPointerLeave={event => { if (event.pointerType !== 'touch') focus.hoverSymbol(null, 'card'); }}
@@ -777,15 +743,16 @@ const DiagramCard = memo(function DiagramCard({ stock, side, box, demo = false }
           <span className="mf-dgcard__badges">
             <span className={`mf-badge is-${side}`}>{side === 'bullish' ? 'Bullish' : 'Bearish'}</span>
             <Ring held={held} counted={counted} />
+            <RRMark stock={stock} />
           </span>
           <ChangeText value={stock.changePct} className="mf-dgcard__pct" />
-          <span className="mf-dgcard__price">₹{fmtPrice(stock.fut?.price ?? stock.spot)} <span className={`mf-tone is-${side}`}>{signedText(stock.fut?.priceChange)}</span></span>
+          <span className="mf-dgcard__price">₹{fmtPrice(stock.spot)} <span className={`mf-tone is-${side}`}>{signedText(spotChange(stock))}</span></span>
           {!compact && <RangeBar stock={stock} />}
         </span>
         <span className="mf-dgcard__chart"><CandleChart stock={stock} width={chartW} height={chartH} /></span>
         <span className="mf-dgcard__levels">
           <span><i>Support</i><b>{stock.support ? levelText(stock.support.strike) : '—'}</b></span>
-          <span><i>Zone</i><b>{stock.zone ? `${fmtPrice(stock.zone.low)}–${fmtPrice(stock.zone.high)}` : '—'}</b></span>
+          <span><i>Fut zone</i><b>{stock.zone ? `${fmtPrice(stock.zone.low)}–${fmtPrice(stock.zone.high)}` : '—'}</b></span>
           <span><i>Resistance</i><b>{stock.resistance ? levelText(stock.resistance.strike) : '—'}</b></span>
         </span>
       </button>

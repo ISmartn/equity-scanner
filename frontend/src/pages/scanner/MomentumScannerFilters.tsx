@@ -1,3 +1,5 @@
+import Checkbox from "@mui/material/Checkbox";
+import ListItemText from "@mui/material/ListItemText";
 import MenuItem from "@mui/material/MenuItem";
 import TextField from "@mui/material/TextField";
 import ToggleButton from "@mui/material/ToggleButton";
@@ -14,9 +16,11 @@ import { SCANNER_ALL_FILTER, type FnoGroupFilter } from "@/pages/scanner/Momentu
 
 export interface MomentumScannerFiltersProps {
   earlySetupMode: boolean;
-  sectors: string[];
-  sector: string;
-  setSector: (value: string) => void;
+  /** The date's alerts by sector (before the sector filter), most alerts first. */
+  sectors: Array<{ name: string; count: number }>;
+  /** Empty: every sector. */
+  selectedSectors: string[];
+  setSelectedSectors: (value: string[]) => void;
   fnoGroup: FnoGroupFilter;
   setFnoGroup: (value: FnoGroupFilter) => void;
   triggeredOnly: boolean;
@@ -37,8 +41,8 @@ export function MomentumScannerFilters(props: MomentumScannerFiltersProps) {
   const {
     earlySetupMode,
     sectors,
-    sector,
-    setSector,
+    selectedSectors,
+    setSelectedSectors,
     fnoGroup,
     setFnoGroup,
     triggeredOnly,
@@ -56,6 +60,7 @@ export function MomentumScannerFilters(props: MomentumScannerFiltersProps) {
   } = props;
 
   const lockedTitle = earlySetupMode ? "Locked on in Early setup mode" : undefined;
+  const sectorTotal = sectors.reduce((sum, item) => sum + item.count, 0);
 
   return (
     <FilterRow>
@@ -116,16 +121,39 @@ export function MomentumScannerFilters(props: MomentumScannerFiltersProps) {
 
       <TextField
         select
-        label="Sector"
-        value={sector}
-        disabled={earlySetupMode}
-        onChange={(e) => setSector(e.target.value)}
-        sx={{ width: 170, flexShrink: 0 }}
+        label="Sectors"
+        value={selectedSectors}
+        onChange={(e) => {
+          const value = e.target.value as unknown as string[] | string;
+          const next = typeof value === "string" ? value.split(",") : value;
+          setSelectedSectors(next.includes(SCANNER_ALL_FILTER) ? [] : next);
+        }}
+        slotProps={{
+          select: {
+            multiple: true,
+            displayEmpty: true,
+            renderValue: (value) => {
+              const picked = value as string[];
+              if (!picked.length) return "All sectors";
+              return picked.length === 1 ? picked[0] : `${picked.length} sectors`;
+            },
+            MenuProps: { slotProps: { paper: { sx: { maxHeight: 420 } } } },
+          },
+          inputLabel: { shrink: true },
+        }}
+        sx={{ width: 190, flexShrink: 0 }}
+        title={selectedSectors.length > 1 ? selectedSectors.join(", ") : undefined}
       >
-        <MenuItem value={SCANNER_ALL_FILTER}>All sectors</MenuItem>
-        {sectors.map((s) => (
-          <MenuItem key={s} value={s}>
-            {s}
+        <MenuItem value={SCANNER_ALL_FILTER} dense>
+          <Checkbox size="small" checked={selectedSectors.length === 0} sx={{ p: 0.25, mr: 1 }} />
+          <ListItemText primary="All sectors" />
+          <span className="ml-3 tabular-nums text-slate-400">{sectorTotal}</span>
+        </MenuItem>
+        {sectors.map(({ name, count }) => (
+          <MenuItem key={name} value={name} dense>
+            <Checkbox size="small" checked={selectedSectors.includes(name)} sx={{ p: 0.25, mr: 1 }} />
+            <ListItemText primary={name} />
+            <span className="ml-3 tabular-nums text-slate-400">{count}</span>
           </MenuItem>
         ))}
       </TextField>

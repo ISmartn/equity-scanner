@@ -32,6 +32,8 @@ One build asks Upstox for every underlying’s live option expiries, keeps the n
 
 During the cash session the file is rebuilt every 4 minutes. One build is about 208 option-chain calls, and Upstox’s standard allowance is 2,000 calls per 30 minutes, so a one-minute rebuild would use the allowance in about ten minutes. Outside the session the file rebuilds once an hour. Calls share a limit of 10 per second.
 
+In the browser the page reads the market file every minute and each future every two minutes during the session. **Stop** in the page bar halts both and the board holds what it has; **Start** resumes them; **Reload** reads the market file and every future once, now, whether stopped or not. Stopping is per visit: a page load starts running.
+
 ### One key or two
 
 `UPSTOX_KEYS` in `.env` sets how many access tokens the whole lab uses, this board included: `1` (the default) reads `UPSTOX_ACCESS_TOKEN` only, `2` also reads `UPSTOX_ACCESS_TOKEN_1`. Every call goes through the shared pool in `backend/app/services/upstox_keys.py`: it takes the key free soonest, each key keeps its own limit (`UPSTOX_MAX_PER_SECOND`, 10 by default), and a call refused with a 429 is tried once on the other key. Because each key carries only half the calls, the session rebuild runs every 2 minutes with 16 underlyings at once. Asking for 2 with only one token set falls back to one key. The setting is read at startup, so restart the backend after changing it. `/api/order-flow/status` reports `keys` and `buildEverySeconds`.
@@ -44,9 +46,13 @@ The universe is `backend/app/services/order_flow/underlyings.json`. A name is in
 
 ## Futures
 
-`GET /api/order-flow/futures/{symbol}` returns the current session only. The provider looks up the front-month future already stored in `futures_oi_daily`, then loads that contract’s 1-minute candles (with open interest) and the previous day’s close and open interest.
+`GET /api/order-flow/futures/{symbol}` returns the current session only. For a stock, the provider looks up the front-month future already stored in `futures_oi_daily`, then loads that contract’s 1-minute candles (with open interest) and the previous day’s close and open interest.
 
-Only one futures month is stored per name, so the board cannot add later months together. On the standalone board, open interest is the sum of every listed month, which cancels a roll from this month into the next. Here a roll still looks like falling open interest in the front month. Index futures for Nifty and Bank Nifty are not in that table, so those indices show the spot move until a future is stored for them.
+Only one futures month is stored per stock, so for stocks the board cannot add later months together, and a roll still looks like falling open interest in the front month.
+
+An NSE index (Nifty, Bank Nifty, Fin Nifty, Midcap Select, Nifty Next 50) has no stored future. The provider reads every listed month from Upstox’s instrument dump (NSE lists three) and returns all of them. The page adds their open interest together, minute by minute, so a roll from this month into the next cancels out. Price is still the near month’s. Each month costs one daily and one intraday call.
+
+Every candle carries high, low and volume as well as close and open interest; the tape’s volume profile reads them.
 
 A futures answer is reused for 60 seconds during the session.
 
@@ -57,9 +63,32 @@ A futures answer is reused for 60 seconds during the session.
 | `GET` | `/api/order-flow/status` | Provider, clock, and the last build |
 | `GET` | `/api/order-flow/market` | The latest market file. 503 while the first file is still building |
 | `GET` | `/api/order-flow/market/{date}/{HHMM}` | One stored minute, for the 15-minute and 1-hour windows |
-| `GET` | `/api/order-flow/futures/{symbol}` | The front-month future for the current session |
+| `GET` | `/api/order-flow/futures/{symbol}` | The front-month future for the current session (every listed month for an index) |
+| `GET` | `/api/order-flow/tape/{symbol}` | Nifty and Bank Nifty only: delta, the book and the volume profile (below) |
 
 The page needs `UPSTOX_ACCESS_TOKEN` (and `UPSTOX_ACCESS_TOKEN_1` when `UPSTOX_KEYS=2`). Without it the collector records a provider error and the market route stays on the last file, or returns 503 if there is none.
+
+## The index tape (Nifty and Bank Nifty)
+
+Nifty and Bank Nifty get three more readings, taken from order-flow charting: delta, the book and the volume profile. They show in the index’s detail, under **Tape**, and the profile’s three levels are drawn on its chart. They are descriptive. No check, strength, rank or trigger reads them. Each trigger on either index keeps a copy (`context.tape`), so a backtest can show whether they separate winners from losers before any of them gates a trigger.
+
+| Reading | What it is | Source |
+|---|---|---|
+| Delta 15m | Buy-initiated minus sell-initiated volume of the near-month future over the last 15 sealed minutes, and that as a share of the volume | Live scan feed |
+| Cum. delta | Delta added from the first minute the feed saw this session, drawn as a line | Live scan feed |
+| Divergence | Over the last 30 minutes the price moved at least 0.05% one way while delta leaned at least 10% of the volume the other: a rise on net selling, or a fall on net buying | Live scan feed |
+| Book | Total quantity bid against total offered on the near month, `(bid − offer) ÷ (bid + offer)` | Live scan feed |
+| Value area | The near month’s volume profile: point of control (heaviest price bin), and the value area grown from it, the heavier neighbour first, to 70% of the volume. Bins are 5 points on Nifty, 10 on Bank Nifty | Futures candles |
+
+The feed has no aggressor flag. A print at or through the ask counts as bought, at or through the bid as sold, and anything between follows the tick rule. Delta is therefore an estimate, and it misses whatever traded while the socket was down.
+
+### Where the ticks come from
+
+The live scan’s websocket subscribes every listed month of both index futures (6 keys, held back from the cash names’ budget) in full mode. They tick and seal minute bars like any future (`live_scan/state.py`), but are in no pair, so no live-scan board, count or session row sees them. The near month keeps the whole session’s bars.
+
+So delta and the book exist only while the live scan runs. With it stopped, the tape says **No feed** and only the value area shows. If it stops mid-session, the tape says **Feed stopped** and holds its last minute.
+
+The page reads the tape every 30 seconds with the rest of its refresh (Stop and Reload apply). Each read also saves the sealed minutes, at most once a minute, to `backend/data/order_flow_signals/<date>/tape/<SYMBOL>.json` as `[epoch_ms, open, high, low, close, volume, delta, oi]`, merged by minute. A restarted live scan therefore does not lose the earlier minutes, and cumulative delta keeps running from them. As with the trigger log, nothing is saved while the page is closed.
 
 ## What the live scan does with the same reading
 
@@ -86,6 +115,7 @@ Files, one directory per session under `backend/data/order_flow_signals/` (kept 
 
 - `<date>/signals.json`: every trigger of the session, keyed by id (`SYMBOL:zone start`).
 - `<date>/candles/<SYMBOL>.json`: that underlying's 1-minute futures candles, `[epoch_ms, close, open_interest]`, so a backtest can walk forward from the trigger without a provider.
+- `<date>/tape/<NIFTY|BANKNIFTY>.json`: the index tape minute by minute, with delta (see above).
 
 A trigger record holds:
 
@@ -99,7 +129,7 @@ A trigger record holds:
 | `state`, `staleAt`, `staleReason`, `outcome`, `exitPrice` | `active` or `stale`; when, why (`target`, `stop`, `side`, `zone`, `replaced`, `aged`) and at what future price it went stale. Stale never reverts |
 | `decision`, `decidedAt`, `decidedPrice`, `closedBy`, `hold` | What became of a stale trigger: `closed` (by the board's `call` when it went stale, or by the `stop` or `target` of a continued one), `continued` (with `hold`: the stop and target it is then watched against), or `missed` (first read already stale, never in play). `decisionWhy` holds the reason. Only moves forward: a close is final |
 | `recordedAt`, `updatedAt` | Server wall clock when first heard and last changed |
-| `context` | The reading that raised it, frozen when first seen: window, floor, build-up, price and open-interest change, strength, rank, checks held, PCR, support and resistance, zone open interest added, and `seenAt` / `seenPrice` (how late the page was to the trigger) |
+| `context` | The reading that raised it, frozen when first seen: window, floor, build-up, price and open-interest change, strength, rank, checks held, PCR, support and resistance, zone open interest added, and `seenAt` / `seenPrice` (how late the page was to the trigger). On Nifty and Bank Nifty also `tape`: feed state, delta over 15 minutes and its share of volume, share of buying minutes, cumulative delta, divergence, book imbalance, point of control and value area, where the price sat against it, and whether delta leaned the trigger's way |
 
 Endpoints:
 
@@ -122,3 +152,21 @@ The board makes this call itself. When a trigger the page was watching goes stal
 It continues only while the same positions are still being added (long build-up for a buy, short build-up for a sell), at least half the checks hold, and for a target a further level lies ahead (an aged trigger needs only the first two). A stop, a turned side, a lost zone or a replaced zone always closes. A trigger the page first reads already stale was never in play and is `missed`. The reason is stored in `decisionWhy`. This is a reading of the board, not advice.
 
 Triggers logged before this existed have no `outcome` or `decision`.
+
+### Replaying the stored sessions
+
+`npm run order-flow:replay` runs the board's own reading and trigger log (`buildMarketFlow`, `reconcileSignals`) minute by minute over every stored session, once for each combination of move floor, zone span and stale timer, and scores each trigger as a trade. A trade enters at the future's price the minute it is first read and exits at the board's decision price, or at the last candle if it is still open. Flags: `--sessions`, `--floors`, `--spans`, `--stale` (comma lists) and `--include-partial`. The report and the trades go to `backend/data/order_flow_replay/`.
+
+The futures candles come from the trigger log. The minute bars in `trading.db` carry no open interest, so they cannot stand in. Each future's previous close and open interest are backed out of the logged triggers' readings. A session where fewer than 90% of stocks have them is skipped: 26 Nov, logged before readings were stored, is skipped for this reason. Spot and option levels come from the session's market files when they are still on disk (only the latest session's are). Otherwise they come from each stock's logged readings, and the option-writers check is left unmeasured. With the live settings the replay raises every trigger the board logged, plus the zones the page never saw because it was closed or between reads.
+
+The zone span (`zoneSpanMinutes` on `buildMarketFlow`) and the stale timer and log size (`staleAfterMinutes`, `maxSignals` on `reconcileSignals`) are options only for the replay. The board runs on the defaults.
+
+### The backtest (fills, costs, attribution, out-of-sample checks)
+
+`npm run order-flow:export` replays the board at the live settings minute by minute in strict point-in-time mode. Before a stock's first logged reading it has no option levels, and before a session's first stored market file the minute is skipped. Each trigger's full reading is frozen at the minute it is raised, and the result goes to `backend/data/order_flow_backtest/triggers.jsonl`, with the board's breadth per minute in `breadth.json`. `npm run order-flow:backtest` then runs three scripts in `backend/scripts/`:
+
+- `backtest_order_flow.py` trades every trigger as one lot. It fills on the close of the bar after the read and pays slippage, half the spread, and NSE futures charges (all are flags). It exits on the board's decision, at square-off (15:20), or at the session's last stored bar. Each trade goes to `backtest_trades.csv` with its R, MFE and MAE, and its entry features computed from bars closed by then.
+- `analyze_backtest.py` writes `backtest_report.md`: the core metrics, winners against losers by time of day, entry feature, regime and excursion, and the failure modes ranked by what they cost.
+- `validate_order_flow_enhancements.py` writes `enhancement_report.md`. It tests candidate rule changes on a chronological 70/30 split and walk-forward by session, and checks whether any edge is left before costs.
+
+The stored bars carry close and open interest only, so order-book delta, bid-ask imbalance, volume and VWAP are not measured, except on Nifty and Bank Nifty triggers, whose `context.tape` and tape files carry delta, the book and the value area from the day the tape was added. Scoring a whole session needs the page open for all of it: the candles end where it was closed.

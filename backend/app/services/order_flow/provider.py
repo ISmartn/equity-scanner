@@ -7,11 +7,11 @@ Implements the standalone provider contract (server/providers/types.mjs):
 - ``futures(u, session)``      the near-month future: 1-minute candles (with OI) from Upstox,
                                previous close and OI from Upstox daily candles
 
-The near-month future's instrument key comes from ``futures_oi_daily``, the
-lab's stored F&O snapshot, or from Upstox's instrument dump once the stored
-contract has expired. Only one future month is read, so the board gets
-one month per underlying. Index futures (NIFTY, BANKNIFTY) are not stored, so
-those indices show their spot move until the board has a future for them.
+A stock's near-month future comes from ``futures_oi_daily``, the lab's stored
+F&O snapshot, or from Upstox's instrument dump once the stored contract has
+expired; only that one month is read. An NSE index (NIFTY, BANKNIFTY, ...) has
+no stored future, so every listed month is read from the dump and the page
+adds their open interest together, which cancels a roll into the next month.
 
 Every Upstox call goes through the lab's shared key pool (``upstox_keys``):
 split across ``UPSTOX_KEYS`` tokens, each held to its per-second limit.
@@ -99,7 +99,10 @@ def parse_option_chain(payload: Any, *, expiry: str, at: float, prev_close: floa
 
 
 def parse_candles(payload: Any) -> list[dict[str, Any]]:
-    """Upstox candles ``[time, open, high, low, close, volume, oi]`` as ``{at, close, oi}``, ascending."""
+    """Upstox candles ``[time, open, high, low, close, volume, oi]`` as ``{at, close, oi, high, low, volume}``, ascending.
+
+    High, low and volume feed the volume profile; a candle without them still counts for close and open interest.
+    """
     candles = None
     if isinstance(payload, dict):
         candles = payload.get("candles") or (payload.get("data") or {}).get("candles")
@@ -114,7 +117,10 @@ def parse_candles(payload: Any) -> list[dict[str, Any]]:
         close = _num(candle[4])
         oi = _num(candle[6])
         if close is not None and close > 0 and oi is not None:
-            out.append({"at": at, "close": close, "oi": oi})
+            high = _positive(candle[2]) or close
+            low = _positive(candle[3]) or close
+            volume = _num(candle[5]) or 0.0
+            out.append({"at": at, "close": close, "oi": oi, "high": max(high, close), "low": min(low, close), "volume": max(volume, 0.0)})
     out.sort(key=lambda c: c["at"])
     return out
 
@@ -231,7 +237,36 @@ class UpstoxOrderFlowProvider:
         contract = contracts.get(internal)
         return (contract.instrument_key, contract.expiry) if contract else None
 
+    @staticmethod
+    def _index_futures_from_dump(symbol: str, session: str) -> list[tuple[str, str]]:
+        """Every listed future of an NSE index on or after ``session``, nearest first, from the instrument dump."""
+        from ..live_scan.universe import load_equity_future_rows, select_index_futures
+
+        internal = normalize_symbol(symbol)
+        months = select_index_futures(load_equity_future_rows(), {internal}, date.fromisoformat(session)).get(internal, [])
+        return [(contract.instrument_key, contract.expiry) for contract in months]
+
+    async def _month(self, key: str, expiry: str, session: str) -> dict[str, Any]:
+        """One futures month: its previous session's close and open interest, and the session's 1-minute candles."""
+        last = await self._last_daily(key, session)
+        if market_parts(time.time() * 1000)[0] == session:
+            minute = await self._call(get_intra_day_candles, key, "minutes", 1)
+        else:
+            minute = await self._call(get_historical_candles, key, "minutes", "1", session, session)
+        return {
+            "date": expiry,
+            "prevClose": last["close"] if last else None,
+            "prevOi": last["oi"] if last else None,
+            "candles": parse_candles(minute),
+        }
+
     async def futures(self, u: dict[str, Any], session: str) -> list[dict[str, Any]]:
+        if u.get("kind") == "index":
+            try:
+                listed = await asyncio.to_thread(self._index_futures_from_dump, u["symbol"], session)
+            except Exception:
+                listed = []
+            return list(await asyncio.gather(*(self._month(key, expiry, session) for key, expiry in listed)))
         found = self._front_future(u["symbol"], session)
         if not found:
             try:
@@ -241,13 +276,5 @@ class UpstoxOrderFlowProvider:
         if not found:
             return []
         key, expiry = found
-        last = await self._last_daily(key, session)
-        prev_close = last["close"] if last else None
-        prev_oi = last["oi"] if last else None
-
-        if market_parts(time.time() * 1000)[0] == session:
-            minute = await self._call(get_intra_day_candles, key, "minutes", 1)
-        else:
-            minute = await self._call(get_historical_candles, key, "minutes", "1", session, session)
-        return [{"date": expiry, "prevClose": prev_close, "prevOi": prev_oi, "candles": parse_candles(minute)}]
+        return [await self._month(key, expiry, session)]
 

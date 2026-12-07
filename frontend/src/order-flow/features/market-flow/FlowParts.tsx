@@ -1,7 +1,8 @@
-import { memo, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { memo, type CSSProperties } from 'react';
 import { buildUpWord } from '../options-scanner/scannerWords';
 import { MINUTE } from './flowChartModel';
 import type { FlowCheck, FlowStock } from './marketFlowModel';
+import { useMomentumRow } from './momentumRR';
 
 /** The direction a stock's figures are inked in. */
 export const toneOf = (stock: Pick<FlowStock, 'side'>) => (stock.side === 'bullish' ? 'is-up' : stock.side === 'bearish' ? 'is-down' : 'is-flat');
@@ -14,23 +15,6 @@ export const toneOf = (stock: Pick<FlowStock, 'side'>) => (stock.side === 'bulli
 export function heatStyle(changePct: number | null | undefined, full = 6): CSSProperties {
   const heat = changePct == null || !Number.isFinite(changePct) ? 0 : Math.min(1, Math.abs(changePct) / full);
   return { '--heat': heat.toFixed(3) } as CSSProperties;
-}
-
-/**
- * A short flash in the direction a move just went, laid over its tile or card:
- * nothing on the first paint, once per change of at least 0.01 point, so a
- * minute's update or a future landing shows where the board moved.
- */
-export function TickFlash({ value }: { value: number | null | undefined }) {
-  const previous = useRef(value);
-  const [tick, setTick] = useState<{ n: number; dir: 'up' | 'down' } | null>(null);
-  useEffect(() => {
-    const before = previous.current;
-    previous.current = value;
-    if (before == null || value == null || Math.abs(value - before) < 0.01) return;
-    setTick(held => ({ n: (held?.n ?? 0) + 1, dir: value > before ? 'up' : 'down' }));
-  }, [value]);
-  return tick ? <span key={tick.n} className={`mf-tick is-${tick.dir}`} aria-hidden="true" /> : null;
 }
 
 /** "+1.25%", "−0.40%": the true minus, never grouped. */
@@ -46,6 +30,10 @@ export function signedText(value: number | null | undefined, digits = 2): string
   if (value == null || !Number.isFinite(value)) return '—';
   return `${value > 0 ? '+' : value < 0 ? '−' : ''}${Math.abs(value).toFixed(digits)}`;
 }
+
+/** The stock's (spot) change since the previous close, ₹; null without a previous close. */
+export const spotChange = (stock: Pick<FlowStock, 'spot' | 'prevClose'>): number | null =>
+  stock.prevClose ? stock.spot - stock.prevClose : null;
 
 /** A change figure with its direction in the ink. */
 export function ChangeText({ value, digits = 2, className = '', neutral = false }: { value: number | null | undefined; digits?: number; className?: string; neutral?: boolean }) {
@@ -100,6 +88,15 @@ export function BuildMark({ stock }: { stock: Pick<FlowStock, 'buildUp'> }) {
   if (code === 'LONG_BUILD' || code === 'SHORT_BUILD') return <i className="mf-mark is-opened" aria-hidden="true" />;
   if (code === 'SHORT_COVER' || code === 'LONG_UNWIND') return <i className="mf-mark is-closed" aria-hidden="true" />;
   return <i className="mf-mark is-none" aria-hidden="true" />;
+}
+
+/** "2.4R" when the live scan has the stock qualified the way of its side: fresh positioning, a tight stop, room to the target. */
+export function RRMark({ stock }: { stock: Pick<FlowStock, 'symbol' | 'side'> }) {
+  const side = stock.side === 'bullish' || stock.side === 'bearish' ? stock.side : null;
+  const row = useMomentumRow(stock.symbol, side);
+  if (!row || row.rr_ratio == null) return null;
+  const title = `${row.setup_label ?? 'Setup'}${row.horizon === 'swing' ? ' (swing)' : ''}: ${row.rr_ratio.toFixed(1)}R to T1 on the cash price, score ${Math.round(row.score ?? 0)}`;
+  return <span className={`mf-rr${row.horizon === 'swing' ? ' is-swing' : ''}`} data-ui-tip={title}>{row.rr_ratio.toFixed(1)}R</span>;
 }
 
 /** The candles of the window the board reads: the session for the day, from the reading's start for 1h and 15m. */

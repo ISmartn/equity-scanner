@@ -103,6 +103,8 @@ def heal_breaks(candles: pd.DataFrame) -> tuple[pd.DataFrame, int]:
     )
     for name in ("open", "high", "low", "close"):
         healed.loc[affected, name] = candles.loc[affected, name] * scale
+    # Volume is read as integers; divided by a ratio it is not, and pandas refuses to write floats into an int column.
+    healed["volume"] = healed["volume"].astype(float)
     healed.loc[affected, "volume"] = candles.loc[affected, "volume"] / scale
     return healed, int(breaks.sum())
 

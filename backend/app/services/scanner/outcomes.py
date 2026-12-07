@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
+from bisect import bisect_left
 from datetime import datetime, timezone
 from typing import Any, Callable
 
 from ...db.store import TimelineStore, get_store
-from .analysis import compute_forward_performance
+from .analysis import ATR_PERIOD, FIRST_HIT_HORIZON, compute_first_hit, compute_forward_performance
 from .scoring import passes_posthoc_quality_filters
 
 logger = logging.getLogger(__name__)
@@ -45,21 +46,29 @@ def evaluate_and_store_outcomes(
     store: TimelineStore | None = None,
     trade_date_from: str | None = None,
     trade_date_to: str | None = None,
-    limit: int = 50_000,
+    limit: int = 1_000_000,
     on_progress: ProgressCallback | None = None,
+    with_report: bool = True,
 ) -> dict[str, Any]:
-    """Compute 1/3/5/10/20d forward metrics for stored signals and upsert signal_outcomes."""
+    """Compute 1/3/5/10/20d forward metrics and the ATR first hit for stored signals; upsert signal_outcomes."""
     db = store or get_store()
     signals = db.list_pattern_signals_for_outcomes(
         trade_date_from=trade_date_from,
         trade_date_to=trade_date_to,
         limit=limit,
+        include_details=False,
     )
     global_max = db.stats().get("max_trade_date")
-    candle_cache: dict[str, list[dict[str, Any]]] = {}
     written = 0
     skipped_no_entry = 0
     now = datetime.now(timezone.utc).isoformat()
+
+    # One ticker's candles in memory at a time; dates are ISO strings, so they bisect.
+    signals.sort(key=lambda s: (s["ticker"], s["trade_date"]))
+    current_ticker: str | None = None
+    history: list[dict[str, Any]] = []
+    dates: list[str] = []
+    batch: list[dict[str, Any]] = []
 
     for index, signal in enumerate(signals):
         if on_progress and index % 100 == 0:
@@ -79,28 +88,40 @@ def evaluate_and_store_outcomes(
             skipped_no_entry += 1
             continue
 
-        if ticker not in candle_cache:
-            candle_cache[ticker] = db.get_candles_for_ticker(ticker, to_date=global_max)
-        history = candle_cache[ticker]
-        forward = [c for c in history if str(c["date"]) >= trade_date]
+        if ticker != current_ticker:
+            current_ticker = ticker
+            history = db.get_candles_for_ticker(ticker, to_date=global_max)
+            dates = [str(c["date"]) for c in history]
+        at = bisect_left(dates, trade_date)
         perf = compute_forward_performance(
-            forward,
+            history[at:],
             entry_date=trade_date,
             entry_close=float(entry_close),
         )
-        outcome = {
-            "signal_id": int(signal["signal_id"]),
-            "trade_date": trade_date,
-            "ticker": ticker,
-            "pattern_type": signal["pattern_type"],
-            "entry_close": round(float(entry_close), 4),
-            "evaluated_at": now,
-            **perf,
-        }
-        db.upsert_signal_outcome(outcome)
-        written += 1
+        first_hit = compute_first_hit(
+            history[max(0, at - ATR_PERIOD - 1) : at + FIRST_HIT_HORIZON + 1],
+            entry_date=trade_date,
+            entry_close=float(entry_close),
+        )
+        batch.append(
+            {
+                "signal_id": int(signal["signal_id"]),
+                "trade_date": trade_date,
+                "ticker": ticker,
+                "pattern_type": signal["pattern_type"],
+                "entry_close": round(float(entry_close), 4),
+                "evaluated_at": now,
+                **perf,
+                **first_hit,
+            }
+        )
+        if len(batch) >= 2000:
+            written += db.upsert_signal_outcomes(batch)
+            batch = []
 
-    comparison = build_baseline_vs_refined_report(store=db)
+    written += db.upsert_signal_outcomes(batch)
+
+    comparison = build_baseline_vs_refined_report(store=db) if with_report else None
     logger.info(
         "Signal outcomes evaluated written=%s skipped_no_entry=%s signals=%s",
         written,

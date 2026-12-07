@@ -459,6 +459,16 @@ class TimelineStore:
             ):
                 if journal_cols and column not in journal_cols:
                     conn.execute(f"ALTER TABLE live_call_journal ADD COLUMN {column} {decl}")
+            outcome_cols = {row[1] for row in conn.execute("PRAGMA table_info(signal_outcomes)")}
+            for column, decl in (
+                ("atr_pct", "REAL"),
+                ("target_pct", "REAL"),
+                ("stop_pct", "REAL"),
+                ("first_hit", "TEXT"),
+                ("first_hit_day", "INTEGER"),
+            ):
+                if column not in outcome_cols:
+                    conn.execute(f"ALTER TABLE signal_outcomes ADD COLUMN {column} {decl}")
             minute_cols = {row[1] for row in conn.execute("PRAGMA table_info(live_minute_bars)")}
             for column in ("open_price", "high_price", "low_price"):
                 if minute_cols and column not in minute_cols:
@@ -1256,15 +1266,21 @@ class TimelineStore:
         }
 
     def upsert_signal_outcome(self, outcome: dict[str, Any]) -> None:
+        self.upsert_signal_outcomes([outcome])
+
+    def upsert_signal_outcomes(self, outcomes: list[dict[str, Any]]) -> int:
+        if not outcomes:
+            return 0
         with self.connection() as conn:
-            conn.execute(
+            conn.executemany(
                 """
                 INSERT INTO signal_outcomes (
                     signal_id, trade_date, ticker, pattern_type, entry_close,
                     return_1d_pct, return_3d_pct, return_5d_pct, return_10d_pct,
                     return_20d_pct, return_to_last_pct, max_favorable_pct,
-                    max_adverse_pct, trading_days_forward, evaluated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    max_adverse_pct, trading_days_forward, evaluated_at,
+                    atr_pct, target_pct, stop_pct, first_hit, first_hit_day
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(signal_id) DO UPDATE SET
                     trade_date = excluded.trade_date,
                     ticker = excluded.ticker,
@@ -1279,30 +1295,39 @@ class TimelineStore:
                     max_favorable_pct = excluded.max_favorable_pct,
                     max_adverse_pct = excluded.max_adverse_pct,
                     trading_days_forward = excluded.trading_days_forward,
-                    evaluated_at = excluded.evaluated_at
+                    evaluated_at = excluded.evaluated_at,
+                    atr_pct = excluded.atr_pct,
+                    target_pct = excluded.target_pct,
+                    stop_pct = excluded.stop_pct,
+                    first_hit = excluded.first_hit,
+                    first_hit_day = excluded.first_hit_day
                 """,
-                (
-                    int(outcome["signal_id"]),
-                    outcome["trade_date"],
-                    outcome["ticker"],
-                    outcome["pattern_type"],
-                    outcome.get("entry_close"),
-                    outcome.get("return_1d_pct"),
-                    outcome.get("return_3d_pct"),
-                    outcome.get("return_5d_pct"),
-                    outcome.get("return_10d_pct"),
-                    outcome.get("return_20d_pct"),
-                    outcome.get("return_to_last_pct"),
-                    outcome.get("max_favorable_pct"),
-                    outcome.get("max_adverse_pct"),
-                    outcome.get("trading_days_forward"),
-                    outcome.get("evaluated_at") or _utc_now(),
-                ),
+                [
+                    (
+                        int(outcome["signal_id"]),
+                        outcome["trade_date"],
+                        outcome["ticker"],
+                        outcome["pattern_type"],
+                        outcome.get("entry_close"),
+                        outcome.get("return_1d_pct"),
+                        outcome.get("return_3d_pct"),
+                        outcome.get("return_5d_pct"),
+                        outcome.get("return_10d_pct"),
+                        outcome.get("return_20d_pct"),
+                        outcome.get("return_to_last_pct"),
+                        outcome.get("max_favorable_pct"),
+                        outcome.get("max_adverse_pct"),
+                        outcome.get("trading_days_forward"),
+                        outcome.get("evaluated_at") or _utc_now(),
+                        outcome.get("atr_pct"),
+                        outcome.get("target_pct"),
+                        outcome.get("stop_pct"),
+                        outcome.get("first_hit"),
+                        outcome.get("first_hit_day"),
+                    )
+                    for outcome in outcomes
+                ],
             )
-
-    def upsert_signal_outcomes(self, outcomes: list[dict[str, Any]]) -> int:
-        for row in outcomes:
-            self.upsert_signal_outcome(row)
         return len(outcomes)
 
     def list_pattern_signals_for_outcomes(
@@ -1311,6 +1336,7 @@ class TimelineStore:
         trade_date_from: str | None = None,
         trade_date_to: str | None = None,
         limit: int = 50_000,
+        include_details: bool = True,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
@@ -1332,7 +1358,7 @@ class TimelineStore:
                 ps.score,
                 ps.triggered_today,
                 ps.setup_ready,
-                ps.details_json,
+                {"ps.details_json," if include_details else ""}
                 c.close_price AS close
             FROM pattern_signals ps
             LEFT JOIN security_profiles p ON p.ticker = ps.ticker
@@ -1558,8 +1584,14 @@ class TimelineStore:
             clauses.append("ps.macro_pass = 1")
         if fundamental_pass_only:
             clauses.append("json_extract(ps.details_json, '$.fundamental.pass') = 1")
+        # Most profiles carry no sector; the fundamentals cache (Screener's profile) fills the gap.
+        sector_sql = (
+            "COALESCE(NULLIF(p.sector, ''), "
+            "json_extract(f.payload_json, '$.profile.data.sector'), "
+            "json_extract(f.payload_json, '$.profile.sector'))"
+        )
         if sector:
-            clauses.append("p.sector = ?")
+            clauses.append(f"{sector_sql} = ?")
             params.append(sector)
 
         where = " AND ".join(clauses)
@@ -1572,13 +1604,14 @@ class TimelineStore:
             SELECT COUNT(*) AS cnt
             FROM pattern_signals ps
             JOIN security_profiles p ON ps.ticker = p.ticker
+            LEFT JOIN company_fundamentals f ON f.ticker = ps.ticker
             WHERE {where}
         """
         data_sql = f"""
             SELECT
                 ps.ticker,
                 p.company_name,
-                p.sector,
+                {sector_sql} AS sector,
                 ps.trade_date,
                 ps.pattern_type,
                 ps.macro_pass,
@@ -1594,6 +1627,7 @@ class TimelineStore:
                 c.daily_return_pct
             FROM pattern_signals ps
             JOIN security_profiles p ON ps.ticker = p.ticker
+            LEFT JOIN company_fundamentals f ON f.ticker = ps.ticker
             LEFT JOIN daily_candles c
                 ON c.trade_date = ps.trade_date
                 AND c.instrument_token = p.instrument_token
@@ -3666,6 +3700,8 @@ def _daily_history_stats(
         "sma20": (sum(closes) / len(closes)) if closes else None,
         "high_20": max(highs) if highs else None,
         "low_20": min(lows) if lows else None,
+        "swing_high_5": max(highs[:5]) if highs else None,
+        "swing_low_5": min(lows[:5]) if lows else None,
         "coil_high": coil_high,
         "coil_low": coil_low,
         "trend_20_pct": trend_20,

@@ -2,6 +2,7 @@ import type { Underlying } from '@/order-flow/lib/underlyings';
 import { isExpirySettled, marketSessionBounds } from '@/order-flow/lib/marketSession';
 import type { ContractMarket, ContractSeries } from '../options-scanner/contractScanModel';
 import { readFuturesWindow, type FuturesBuildUp, type FuturesReading, type FuturesSeries } from '../options-scanner/futuresModel';
+import type { IndexTape } from './tapeModel';
 
 /**
  * Order Flow: every F&O underlying on one board, read from its FUTURES and
@@ -159,9 +160,11 @@ export interface FlowStock {
   checks: FlowCheck[];
   /** 0–1 within its side: how far the move, how much open interest moved with it, how many checks hold. */
   strength: number;
-  /** Place on its side by the size of the move (futures first, then spot-only), 1 the largest; null off the sides. */
+  /** Place on its side by strength, the move breaking ties (futures first, then spot-only), 1 the strongest; null off the sides. */
   rank: number | null;
   candles: readonly FlowCandle[];
+  /** NIFTY and BANKNIFTY only: delta, the book and the volume profile (tapeModel.ts). Descriptive: nothing ranks on it. */
+  tape?: IndexTape | null;
 }
 
 export interface FlowSector {
@@ -202,6 +205,10 @@ export interface FlowBuildOptions {
   failed?: ReadonlySet<string>;
   /** The clock, for which expiries have settled. */
   now?: number;
+  /** Minutes the zone is read over; ZONE_SPAN_MINUTES unless a replay tries another. */
+  zoneSpanMinutes?: number;
+  /** The index tapes by symbol: carried on the stock for the detail and the trigger log, read by no check. */
+  tapes?: ReadonlyMap<string, IndexTape>;
 }
 
 export const BUCKET_SIDE: Record<FlowBucket, Exclude<FlowSide, 'rangebound'>> = {
@@ -269,9 +276,9 @@ export function heaviestLevels(series: ContractSeries, side: 'CE' | 'PE', spot: 
  * way, and the price range of that stretch. Null, with the reason, when no
  * stretch added open interest with the move.
  */
-export function readZone(candles: readonly FlowCandle[], side: Exclude<FlowSide, 'rangebound'>): { zone: FlowZone | null; note: string | null } {
+export function readZone(candles: readonly FlowCandle[], side: Exclude<FlowSide, 'rangebound'>, spanMinutes: number = ZONE_SPAN_MINUTES): { zone: FlowZone | null; note: string | null } {
   if (candles.length < 2) return { zone: null, note: candles.length ? 'one futures candle is not a stretch' : 'no futures candles for this session' };
-  const span = Math.min(ZONE_SPAN_MINUTES, candles.length);
+  const span = Math.min(spanMinutes, candles.length);
   const direction = side === 'bullish' ? 1 : -1;
   let best: FlowZone | null = null;
   for (let end = span - 1; end < candles.length; end++) {
@@ -286,7 +293,7 @@ export function readZone(candles: readonly FlowCandle[], side: Exclude<FlowSide,
     for (let i = start; i <= end; i++) { low = Math.min(low, candles[i].close); high = Math.max(high, candles[i].close); }
     best = { low, high, from: first.at, to: last.at + MINUTE, oiAdded };
   }
-  return best ? { zone: best, note: null } : { zone: null, note: `no ${ZONE_SPAN_MINUTES}-minute stretch added open interest while the price moved this way` };
+  return best ? { zone: best, note: null } : { zone: null, note: `no ${spanMinutes}-minute stretch added open interest while the price moved this way` };
 }
 
 const sideOf = (changePct: number | null, floor: number): FlowSide | null =>
@@ -389,6 +396,14 @@ const checksHeld = (checks: FlowCheck[]) => {
 /** Strength weights: the move, the open interest that moved with it, the checks that hold. */
 export const STRENGTH_WEIGHTS = { move: 0.45, conviction: 0.35, checks: 0.2 } as const;
 
+/**
+ * The board's risk settings. Covering triggers stay off (profit factor 0.37 in
+ * the backtest), and a trigger needs its stop at least 3 × ATR(14) of 1-minute
+ * closes and 0.25% from the price: closer stops sat inside the noise (the
+ * walk-forward E2 variant).
+ */
+export const FLOW_RR_SETTINGS = { sortByStrength: true, allowCoveringTriggers: false, minStopAtr1m: 3, minStopPct: 0.25 } as const;
+
 export function buildMarketFlow(
   market: ContractMarket,
   futures: ReadonlyMap<string, FuturesSeries | null>,
@@ -429,7 +444,7 @@ export function buildMarketFlow(
     const [support, support2] = heaviestLevels(series, 'PE', series.spot);
     const [resistance, resistance2] = heaviestLevels(series, 'CE', series.spot);
     const candles: readonly FlowCandle[] = held?.candles ?? [];
-    const zoneRead = side && side !== 'rangebound' ? readZone(candles, side) : { zone: null, note: null };
+    const zoneRead = side && side !== 'rangebound' ? readZone(candles, side, options.zoneSpanMinutes) : { zone: null, note: null };
     const sector = item.kind === 'index' ? INDEX_SECTOR : item.sector ?? 'other';
     partial.push({
       symbol: item.symbol, name: item.name, kind: item.kind, sector,
@@ -443,6 +458,7 @@ export function buildMarketFlow(
       profile: oiProfile(series),
       zoneNote: side === 'rangebound' || side == null ? null : futuresState === 'pending' ? 'the future is not loaded yet' : futuresState === 'unavailable' ? 'no future is listed for it' : futuresState === 'failed' ? 'its future could not be loaded' : zoneRead.note,
       candles,
+      tape: options.tapes?.get(item.symbol) ?? null,
     });
   }
 
@@ -478,8 +494,8 @@ export function buildMarketFlow(
   }));
 
   // Strength is a standing within the side: a 2% day on a quiet tape and on a wild one read differently.
-  // The side itself is ranked by the size of the move, the order the chart's line ends stand in;
-  // an underlying measured on its spot only (future not read) follows the futures.
+  // The side is ranked by strength, the move breaking ties: a big move on closing positions ranks
+  // below a smaller one on fresh positions. An underlying measured on its spot only follows the futures.
   const strengthOf = (list: typeof withChecks): FlowStock[] => {
     const moves = list.map(stock => Math.abs(stock.changePct ?? 0));
     const convictions = list.map(conviction);
@@ -487,7 +503,7 @@ export function buildMarketFlow(
       ...stock,
       strength: STRENGTH_WEIGHTS.move * percentile(moves, moves[i]) + STRENGTH_WEIGHTS.conviction * percentile(convictions, convictions[i]) + STRENGTH_WEIGHTS.checks * checksHeld(stock.checks),
       rank: null,
-    })).sort(byMove)
+    })).sort((a, b) => (FLOW_RR_SETTINGS.sortByStrength ? b.strength - a.strength : 0) || byMove(a, b))
       .map((stock, index) => ({ ...stock, rank: index + 1 }));
   };
   const bullish = strengthOf(withChecks.filter(stock => stock.side === 'bullish'));

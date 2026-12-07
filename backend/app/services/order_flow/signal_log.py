@@ -8,12 +8,16 @@ those when a new session is stored; these are never deleted):
 
     data/order_flow_signals/<date>/signals.json          {id: record}
     data/order_flow_signals/<date>/candles/<SYMBOL>.json  [[epoch_ms, close, oi], ...]
+    data/order_flow_signals/<date>/tape/<SYMBOL>.json     [[epoch_ms, open, high, low, close, volume, delta, oi], ...]
 
 A record is the trigger as the board had it (kind, entry band, stop, target,
 trigger time) plus the reading that raised it (``context``) and when this
 server first heard of it (``recordedAt``). The 1-minute futures candles of each
 underlying that triggered are stored beside it, so a backtest can walk forward
 from ``triggeredAt`` without asking a provider for history it does not serve.
+The tape is the Order Flow indices' near-month future minute by minute from
+the live feed, with its estimated delta (``order_flow/tape.py``), so delta can
+be tested against the triggers before the board uses it.
 """
 
 from __future__ import annotations
@@ -119,6 +123,26 @@ class SignalLog:
                 held = []
             if len(candles) >= len(held):
                 _write_json(path, candles)
+
+    def put_tape(self, date: str, symbol: str, rows: list[list[float]]) -> int:
+        """Merge one index's tape rows by minute; a restarted feed's shorter tape keeps the earlier minutes."""
+        path = self.root / date / "tape" / f"{symbol}.json"
+        with self._lock:
+            try:
+                held = json.loads(path.read_text(encoding="utf-8"))
+            except (FileNotFoundError, json.JSONDecodeError):
+                held = []
+            merged = {row[0]: row for row in held}
+            merged.update((row[0], row) for row in rows)
+            if len(merged) != len(held) or any(merged.get(row[0]) != row for row in held):
+                _write_json(path, [merged[at] for at in sorted(merged)])
+            return len(merged)
+
+    def read_tape(self, date: str, symbol: str) -> list[list[float]]:
+        try:
+            return json.loads((self.root / date / "tape" / f"{symbol}.json").read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            return []
 
     def read(self, date: str, with_candles: bool = False) -> dict[str, Any]:
         with self._lock:

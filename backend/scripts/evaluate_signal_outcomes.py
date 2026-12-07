@@ -22,7 +22,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--from-date", default=None, help="YYYY-MM-DD inclusive")
     parser.add_argument("--to-date", default=None, help="YYYY-MM-DD inclusive")
-    parser.add_argument("--limit", type=int, default=50_000)
+    parser.add_argument("--limit", type=int, default=1_000_000)
     args = parser.parse_args()
 
     write_default_weights_template()

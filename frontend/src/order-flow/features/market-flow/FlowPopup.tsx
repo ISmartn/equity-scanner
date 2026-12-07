@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { SymbolMark } from '@/order-flow/components/common/SymbolMark';
 import { CaretLeftIcon, CaretRightIcon, CheckIcon, MinusIcon, XIcon } from '@/order-flow/assets/svg/icons';
 import { expiryDisplay } from '@/order-flow/components/common/expiryDisplay';
@@ -6,16 +6,44 @@ import { fmtPrice } from '@/order-flow/utils/formatters';
 import { candlesFromCloses } from './diagramModel';
 import { MINUTE } from './flowChartModel';
 import { useFlowFocus, type FocusState } from './flowFocus';
-import { buildUpText, ChangeText, DotMeter, pctText, signedText, Spark, toneOf, windowCandles } from './FlowParts';
+import { buildUpText, ChangeText, DotMeter, pctText, signedText, Spark, spotChange, toneOf, windowCandles } from './FlowParts';
 import { INDEX_MEMBERS, indexBook } from './indexMembers';
 import { clockOf, compactUnits, levelText, type FlowLevel, type FlowStock, type MarketFlow } from './marketFlowModel';
 import { getThemeDirectory } from '@/order-flow/lib/underlyings';
+import { TapePanel } from './FlowTape';
 import { useBox } from './useBox';
+import { basisText, MomentumContext } from './momentumRR';
 
 interface FlowPopupProps {
   flow: MarketFlow;
   /** On a desktop the detail opens over the other half of the column, on hover; elsewhere it is a sheet, on a tap. */
   mode: 'half' | 'sheet';
+}
+
+/**
+ * The live scan's asymmetric plan for the stock, on the cash price: the
+ * qualified setup with its levels, or why it was turned down. Nothing while the
+ * live scan has no row for it.
+ */
+function RRPlan({ stock }: { stock: FlowStock }) {
+  const row = useContext(MomentumContext).rows.get(stock.symbol);
+  if (!row) return null;
+  if (row.status !== 'qualified') {
+    return <p className="mf-popup__rr is-out"><b>No R:R plan</b> <small>{row.reject_reasons[0] ?? 'Not qualified'}</small></p>;
+  }
+  const long = row.direction === 'long';
+  return (
+    <section className={`mf-popup__rr ${long ? 'is-up' : 'is-down'}`} aria-label="R:R plan">
+      <h4>{long ? 'Long' : 'Short'} · {row.setup_label}{row.horizon === 'swing' ? ' · swing' : ''} <span className="mf-rr">{row.rr_ratio?.toFixed(1)}R</span> <small>score {Math.round(row.score ?? 0)}</small></h4>
+      <dl>
+        <div><dt>Entry</dt><dd>{row.entry_zone ? `${fmtPrice(row.entry_zone.low)}–${fmtPrice(row.entry_zone.high)}` : '—'}</dd></div>
+        <div><dt>Stop</dt><dd className="is-stop">{row.stop_loss != null ? fmtPrice(row.stop_loss) : '—'} <small>{basisText(row.stop_basis)}</small></dd></div>
+        <div><dt>T1</dt><dd className="is-target">{row.target_1 != null ? fmtPrice(row.target_1) : '—'} <small>{basisText(row.target_1_basis)}</small></dd></div>
+        <div><dt>T2</dt><dd className="is-target">{row.target_2 != null ? fmtPrice(row.target_2) : '—'} <small>{row.rr_ratio_t2 != null ? `${row.rr_ratio_t2.toFixed(1)}R` : ''}</small></dd></div>
+      </dl>
+      {row.invalidation_reason && <p><small>Invalid on: {row.invalidation_reason}</small></p>}
+    </section>
+  );
 }
 
 const SHOW_DELAY_MS = 70;
@@ -108,9 +136,9 @@ export function FlowPopup({ flow, mode }: FlowPopupProps) {
         </span>
         <span className="mf-popup__spark"><Spark stock={stock} width={64} height={22} /></span>
         <span className="mf-popup__price">
-          <b>₹{fmtPrice(stock.fut?.price ?? stock.spot)}</b>
+          <b>₹{fmtPrice(stock.spot)}</b>
           <ChangeText value={stock.changePct} />
-          {stock.fut && <span className={`mf-num ${toneOf(stock)}`}>{signedText(stock.fut.priceChange)}</span>}
+          {stock.prevClose ? <span className={`mf-num ${toneOf(stock)}`}>{signedText(spotChange(stock))}</span> : null}
         </span>
         {shown.pinned && (
           <span className="mf-popup__tools">
@@ -136,8 +164,10 @@ export function FlowPopup({ flow, mode }: FlowPopupProps) {
         <div><dt>Open Interest</dt><dd><ChangeText value={stock.oiChangePct} digits={1} neutral />{stock.fut && <small> {compactUnits(stock.fut.oi)}</small>}</dd></div>
         <div><dt>Support</dt><dd className="is-put">{levelPair(stock.support, stock.support2, 'S')}</dd></div>
         <div><dt>Resistance</dt><dd className="is-call">{levelPair(stock.resistance, stock.resistance2, 'R')}</dd></div>
-        <div className="is-wide"><dt>Zone</dt><dd>{stock.zone ? <>{fmtPrice(stock.zone.low)}–{fmtPrice(stock.zone.high)} <small>{clockOf(stock.zone.from)}–{clockOf(stock.zone.to)}</small></> : <small>None</small>}</dd></div>
+        <div className="is-wide"><dt>Fut zone</dt><dd>{stock.zone ? <>{fmtPrice(stock.zone.low)}–{fmtPrice(stock.zone.high)} <small>{clockOf(stock.zone.from)}–{clockOf(stock.zone.to)}</small></> : <small>None</small>}</dd></div>
       </dl>}
+      {!indexList && <RRPlan stock={stock} />}
+      <TapePanel stock={stock} />
       {!indexList && full && stock.checks.length > 0 && (
         <section className="mf-popup__checks" aria-label="Why it ranks here">
           <h4>Why it ranks here</h4>
@@ -210,7 +240,7 @@ function IndexPicker({ flow, pinned, onOpen, onClose }: { flow: MarketFlow; pinn
         </span>
         {current && (
           <span className="mf-popup__price">
-            <b>₹{fmtPrice(current.fut?.price ?? current.spot)}</b>
+            <b>₹{fmtPrice(current.spot)}</b>
             <ChangeText value={current.changePct} />
           </span>
         )}
@@ -224,6 +254,7 @@ function IndexPicker({ flow, pinned, onOpen, onClose }: { flow: MarketFlow; pinn
         ))}
       </div>
       <IndexStocks symbol={current?.symbol ?? symbol} book={book} listed={Boolean(book)} onOpen={onOpen} />
+      {current && <TapePanel stock={current} />}
     </>
   );
 }
@@ -276,7 +307,7 @@ function MiniChart({ stock, window: win }: { stock: FlowStock; window: MarketFlo
   const { width: w, height: h } = box;
   let body = null;
   if (!note && w > 0 && h > 0) {
-    const pad = { top: 8, right: 80, bottom: 18, left: 6 };
+    const pad = { top: 8, right: 100, bottom: 18, left: 6 };
     let low = Infinity;
     let high = -Infinity;
     for (const candle of candles) { low = Math.min(low, candle.close); high = Math.max(high, candle.close); }
@@ -288,7 +319,12 @@ function MiniChart({ stock, window: win }: { stock: FlowStock; window: MarketFlo
     for (const [name, level] of [['S1', stock.support], ['S2', stock.support2], ['R1', stock.resistance], ['R2', stock.resistance2]] as Array<[string, FlowLevel | null]>) {
       if (level && level.strike >= low - range * 0.6 && level.strike <= high + range * 0.6) levels.push([name, level]);
     }
+    const profile = stock.tape?.profile;
+    const marks: Array<[string, number]> = profile
+      ? ([['POC', profile.poc], ['VAH', profile.vah], ['VAL', profile.val]] as Array<[string, number]>).filter(([, price]) => price >= low - range * 0.6 && price <= high + range * 0.6)
+      : [];
     for (const [, level] of levels) { low = Math.min(low, level.strike); high = Math.max(high, level.strike); }
+    for (const [, price] of marks) { low = Math.min(low, price); high = Math.max(high, price); }
     const margin = (high - low) * 0.06 || range * 0.06;
     low -= margin; high += margin;
     const t0 = stock.fut?.from ?? candles[0].at;
@@ -302,7 +338,8 @@ function MiniChart({ stock, window: win }: { stock: FlowStock; window: MarketFlo
     const bw = Math.max(1.2, ((w - pad.left - pad.right) / Math.max(1, bars.length)) * 0.62);
     // Level tags are kept 12px apart at the right edge.
     const tags = [...levels.map(([name, level]) => ({ name: `${name} ${levelText(level.strike)}`, y: y(level.strike), cls: name.startsWith('S') ? 'is-put' : 'is-call' })),
-      ...(base != null ? [{ name: win === 'day' ? `Prev ${fmtPrice(base)}` : `From ${fmtPrice(base)}`, y: y(base), cls: 'is-base' }] : [])].sort((a, b) => a.y - b.y);
+      ...marks.map(([name, price]) => ({ name: `${name} ${fmtPrice(price)}`, y: y(price), cls: 'is-profile' })),
+      ...(base != null ? [{ name: win === 'day' ? `Fut prev ${fmtPrice(base)}` : `Fut from ${fmtPrice(base)}`, y: y(base), cls: 'is-base' }] : [])].sort((a, b) => a.y - b.y);
     // Tags stay 14px apart (they touched at 12px: "Prev 1990.60" sat on "S2 1900").
     for (let i = 1; i < tags.length; i++) if (tags[i].y - tags[i - 1].y < 14) tags[i].y = tags[i - 1].y + 14;
     const ticks = [t0, t0 + (t1 - t0) / 2, t1];
@@ -313,6 +350,7 @@ function MiniChart({ stock, window: win }: { stock: FlowStock; window: MarketFlo
             y={y(stock.zone.high)} height={Math.max(3, y(stock.zone.low) - y(stock.zone.high))} rx="2" />
         )}
         {levels.map(([name, level]) => <line key={name} className={`mf-mini__level ${name.startsWith('S') ? 'is-put' : 'is-call'}`} x1={pad.left} x2={w - pad.right + 4} y1={y(level.strike)} y2={y(level.strike)} />)}
+        {marks.map(([name, price]) => <line key={name} className={`mf-mini__level is-profile${name === 'POC' ? ' is-poc' : ''}`} x1={pad.left} x2={w - pad.right + 4} y1={y(price)} y2={y(price)} />)}
         {base != null && <line className="mf-mini__base" x1={pad.left} x2={w - pad.right + 4} y1={y(base)} y2={y(base)} />}
         {bars.map(bar => {
           const cx = x(bar.at + (span * MINUTE) / 2);

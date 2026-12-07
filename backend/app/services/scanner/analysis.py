@@ -86,6 +86,72 @@ def compute_forward_performance(
     }
 
 
+FIRST_HIT_TARGET_ATR = 2.0
+FIRST_HIT_STOP_ATR = 1.0
+FIRST_HIT_HORIZON = 20
+ATR_PERIOD = 14
+
+
+def average_true_range(candles: list[dict[str, Any]], *, period: int = ATR_PERIOD) -> float | None:
+    """Simple mean of the last ``period`` true ranges (the last bar included)."""
+    if len(candles) < period + 1:
+        return None
+    ranges: list[float] = []
+    for prev, bar in zip(candles[-period - 1 : -1], candles[-period:]):
+        high, low, prev_close = float(bar["high"]), float(bar["low"]), float(prev["close"])
+        ranges.append(max(high - low, abs(high - prev_close), abs(low - prev_close)))
+    return sum(ranges) / period
+
+
+def compute_first_hit(
+    history: list[dict[str, Any]],
+    *,
+    entry_date: str,
+    entry_close: float,
+    target_atr: float = FIRST_HIT_TARGET_ATR,
+    stop_atr: float = FIRST_HIT_STOP_ATR,
+    horizon: int = FIRST_HIT_HORIZON,
+) -> dict[str, Any]:
+    """Which came first after the signal close: +target_atr×ATR (up) or −stop_atr×ATR (down).
+
+    ``first_hit`` is ``none`` when neither level traded within ``horizon`` sessions, and
+    null while the window is still open. A bar that trades through both levels counts as
+    ``down`` unless it opened beyond the target: daily bars cannot order the two.
+    """
+    empty = {"atr_pct": None, "target_pct": None, "stop_pct": None, "first_hit": None, "first_hit_day": None}
+    if entry_close <= 0:
+        return empty
+    past = [c for c in history if str(c["date"]) <= entry_date]
+    if not past or str(past[-1]["date"]) != entry_date:
+        return empty
+    atr = average_true_range(past)
+    if not atr:
+        return empty
+    target = entry_close + target_atr * atr
+    stop = entry_close - stop_atr * atr
+    result = {
+        "atr_pct": round(atr / entry_close * 100, 4),
+        "target_pct": round(target_atr * atr / entry_close * 100, 4),
+        "stop_pct": round(-stop_atr * atr / entry_close * 100, 4),
+        "first_hit": None,
+        "first_hit_day": None,
+    }
+    forward = [c for c in history if str(c["date"]) > entry_date][:horizon]
+    for day, bar in enumerate(forward, start=1):
+        up = float(bar["high"]) >= target
+        down = float(bar["low"]) <= stop
+        if up and down:
+            hit = "up" if float(bar["open"]) >= target else "down"
+        elif up or down:
+            hit = "up" if up else "down"
+        else:
+            continue
+        return {**result, "first_hit": hit, "first_hit_day": day}
+    if len(forward) >= horizon:
+        return {**result, "first_hit": "none"}
+    return result
+
+
 def compute_daily_path(
     candles: list[dict[str, Any]],
     *,

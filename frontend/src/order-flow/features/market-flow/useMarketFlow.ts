@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getThemeDirectory, type Underlying } from '@/order-flow/lib/underlyings';
-import { useFuturesFeed, useMarketFeed } from './feed';
+import { useFuturesFeed, useMarketFeed, useTapeFeed } from './feed';
 import { buildMarketFlow, nearSeries, type FlowSettings, type MarketFlow } from './marketFlowModel';
+import { TAPE_SYMBOLS } from './tapeModel';
 
 /** While the futures arrive the board is rebuilt at most this often, so a burst of arrivals is one redraw. */
 export const COMMIT_MS = 750;
@@ -19,7 +20,9 @@ export const COMMIT_MS = 750;
  * gathered and committed at most every COMMIT_MS.
  */
 export function useMarketFlow(universe: readonly Underlying[], settings: FlowSettings) {
-  const data = useMarketFeed();
+  // Stopped: neither read repeats until started again; a reload still reads both once.
+  const [paused, setPaused] = useState(false);
+  const data = useMarketFeed(paused);
   const market = data.market;
   const sectorLabels = useMemo(() => {
     const labels = getThemeDirectory()?.sectors ?? {};
@@ -41,15 +44,17 @@ export function useMarketFlow(universe: readonly Underlying[], settings: FlowSet
     return rows.sort((a, b) => b.move - a.move || a.symbol.localeCompare(b.symbol)).map(row => row.symbol);
   }, [market, universe, settings.scope]);
 
-  const futures = useFuturesFeed(symbols, Boolean(market), data.status);
+  const futures = useFuturesFeed(symbols, Boolean(market), data.status, paused);
   const live = useMemo(() => ({ series: futures.series, failed: futures.failed }), [futures.series, futures.failed]);
   const committed = useThrottled(live, COMMIT_MS, futures.read >= futures.total);
+  const tapeSymbols = useMemo(() => TAPE_SYMBOLS.filter(symbol => symbols.includes(symbol)), [symbols]);
+  const tape = useTapeFeed(tapeSymbols, Boolean(market), data.status, paused);
 
   // The settings that change the chart only (lines, named) do not re-deal the board.
   const { window: win, scope, floorPct } = settings;
   const flow: MarketFlow | null = useMemo(
-    () => (market ? buildMarketFlow(market, committed.series, universe, sectorLabels, { window: win, scope, floorPct, named: null, lines: 'all' }, { failed: committed.failed }) : null),
-    [market, committed, universe, sectorLabels, win, scope, floorPct],
+    () => (market ? buildMarketFlow(market, committed.series, universe, sectorLabels, { window: win, scope, floorPct, named: null, lines: 'all' }, { failed: committed.failed, tapes: tape.tapes }) : null),
+    [market, committed, universe, sectorLabels, win, scope, floorPct, tape.tapes],
   );
 
   return {
@@ -62,6 +67,10 @@ export function useMarketFlow(universe: readonly Underlying[], settings: FlowSet
     futuresTotal: futures.total,
     session: futures.session,
     rescan: data.rescan,
+    paused,
+    start: () => setPaused(false),
+    stop: () => setPaused(true),
+    reload: () => { data.rescan(); futures.reload(); tape.reload(); },
   };
 }
 

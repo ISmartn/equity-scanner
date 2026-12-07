@@ -123,3 +123,19 @@ html .ol-scope .mf-board[data-layout="diagram"] {
   background: #0f1419;
   color: #f1f5f9;
 }
+
+/* Phone: the toolbar wraps instead of panning. In a panning strip the bell,
+   the last control, sat past the screen edge on 360px and narrower phones, so
+   there was no way to reach the notifications. Wrapped, every control is on
+   screen, and the bell stays at the end of the last row. */
+@media (max-width: 768px) {
+  html body #root .ol-scope .ui-flow .ui-pagebar.ui-pagebar > .ui-pagebar__actions {
+    flex-wrap: wrap;
+    overflow: visible;
+    row-gap: 6px;
+    touch-action: auto;
+  }
+  html body #root .ol-scope .ui-flow .ui-pagebar.ui-pagebar > .ui-pagebar__actions > .mf-bell {
+    margin-left: auto;
+  }
+}

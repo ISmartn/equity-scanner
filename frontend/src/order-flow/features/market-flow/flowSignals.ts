@@ -1,4 +1,5 @@
-import type { FlowLevel, FlowStock, MarketFlow } from './marketFlowModel';
+import { FLOW_RR_SETTINGS, type FlowCandle, type FlowLevel, type FlowStock, type MarketFlow } from './marketFlowModel';
+import { tapeContext, type TapeSignalContext } from './tapeModel';
 
 /**
  * The board's notifications: a zone read on a side is a trigger. A bullish
@@ -83,6 +84,38 @@ export interface SignalContext {
   pcr: number | null;
   zone: { from: number; to: number; oiAdded: number };
   levels: { support: number | null; support2: number | null; resistance: number | null; resistance2: number | null };
+  /** The live scan's cash plan that let it through the gate; absent on triggers raised without the gate. */
+  plan?: SignalPlan | null;
+  /** NIFTY and BANKNIFTY: the tape when the trigger was first seen, recorded for a backtest, not used by the trigger. */
+  tape?: TapeSignalContext | null;
+}
+
+/** The asymmetric momentum row, as much of it as the trigger keeps (cash prices). */
+export interface SignalPlan {
+  setup: string | null;
+  horizon: string | null;
+  rr: number | null;
+  score: number | null;
+  stop: number | null;
+  target1: number | null;
+}
+
+/** One live-scan row, structurally: the momentum board's own type satisfies it. */
+export interface GateRow {
+  status: string;
+  direction: 'long' | 'short' | null;
+  setup_label: string | null;
+  horizon: string | null;
+  rr_ratio: number | null;
+  score: number | null;
+  stop_loss: number | null;
+  target_1: number | null;
+}
+
+/** While set, a zone becomes a trigger only when the live scan is live and has the stock qualified the same way. */
+export interface TriggerGate {
+  live: boolean;
+  rows: ReadonlyMap<string, GateRow>;
 }
 
 export const STALE_AFTER_MINUTES = 60;
@@ -101,6 +134,7 @@ function contextOf(stock: FlowStock, flow: MarketFlow, zone: NonNullable<FlowSto
     sector: stock.sector, kindOfUnderlying: stock.kind, expiry: stock.expiry, lot: stock.lot, pcr: stock.options.pcr,
     zone: { from: zone.from, to: zone.to, oiAdded: zone.oiAdded },
     levels: { support: stock.support?.strike ?? null, support2: stock.support2?.strike ?? null, resistance: stock.resistance?.strike ?? null, resistance2: stock.resistance2?.strike ?? null },
+    ...(stock.tape ? { tape: tapeContext(stock.tape, stock.side, priceOf(stock)) } : {}),
   };
 }
 
@@ -115,7 +149,7 @@ function targetOf(stock: FlowStock, kind: SignalKind, low: number, high: number)
 }
 
 /** Why an active trigger no longer holds against this reading, or null while it does. */
-function staleCheck(signal: FlowSignal, stock: FlowStock, now: number): { outcome: StaleOutcome; reason: string } | null {
+function staleCheck(signal: FlowSignal, stock: FlowStock, now: number, staleAfter: number): { outcome: StaleOutcome; reason: string } | null {
   const side = signal.kind === 'buy' ? 'bullish' : 'bearish';
   if (stock.side !== side) return { outcome: 'side', reason: stock.side === 'rangebound' ? 'Move fell inside the floor' : stock.side ? `Side turned ${stock.side}` : 'Reading lost' };
   if (!stock.zone) return { outcome: 'zone', reason: 'Zone no longer holds' };
@@ -123,7 +157,7 @@ function staleCheck(signal: FlowSignal, stock: FlowStock, now: number): { outcom
   const price = priceOf(stock);
   if (signal.kind === 'buy' ? price < signal.stop : price > signal.stop) return { outcome: 'stop', reason: `Stop broken at ${price.toFixed(2)}` };
   if (signal.target && (signal.kind === 'buy' ? price >= signal.target.price : price <= signal.target.price)) return { outcome: 'target', reason: `${signal.target.name} reached at ${price.toFixed(2)}` };
-  if (now - signal.triggeredAt > STALE_AFTER_MINUTES * MINUTE) return { outcome: 'aged', reason: `Older than ${STALE_AFTER_MINUTES} minutes` };
+  if (now - signal.triggeredAt > staleAfter * MINUTE) return { outcome: 'aged', reason: `Older than ${staleAfter} minutes` };
   return null;
 }
 
@@ -209,7 +243,47 @@ function decide(signal: FlowSignal, stock: FlowStock | null, price: number, at: 
  * stale is decided on the spot. A new trigger can be born stale, when the
  * board first reads it after its stop, target or age: it is missed.
  */
-export function reconcileSignals(previous: readonly FlowSignal[], flow: MarketFlow, wallNow: number = Date.now(), dismissed: readonly string[] = []): FlowSignal[] {
+export interface ReconcileOptions {
+  /** STALE_AFTER_MINUTES unless a replay tries another. */
+  staleAfterMinutes?: number;
+  /** How many triggers the log keeps; MAX_SIGNALS unless a replay keeps them all. */
+  maxSignals?: number;
+  /** The live scan's momentum board; null or absent raises triggers without it. */
+  gate?: TriggerGate | null;
+  /** FLOW_RR_SETTINGS unless a replay tries another. */
+  allowCovering?: boolean;
+  minStopAtr?: number;
+  minStopPct?: number;
+}
+
+/** Mean absolute change of the last `period` 1-minute closes: the backtest's ATR(14) of closes. */
+export function closeAtr(candles: readonly FlowCandle[], period = 14): number | null {
+  if (candles.length < 2) return null;
+  const from = Math.max(1, candles.length - period);
+  let sum = 0;
+  for (let i = from; i < candles.length; i++) sum += Math.abs(candles[i].close - candles[i - 1].close);
+  return sum / (candles.length - from);
+}
+
+/** Whether a zone is held back from becoming a trigger (and why), and the gate's plan when it passed one. */
+export function triggerCheck(stock: FlowStock, kind: SignalKind, stop: number, options: ReconcileOptions = {}): { held: 'covering' | 'noise' | 'gate' | null; plan: SignalPlan | null } {
+  const covering = stock.buildUp === (kind === 'buy' ? 'SHORT_COVER' : 'LONG_UNWIND');
+  if (covering && !(options.allowCovering ?? FLOW_RR_SETTINGS.allowCoveringTriggers)) return { held: 'covering', plan: null };
+  const price = priceOf(stock);
+  const distance = Math.abs(price - stop);
+  const atr = closeAtr(stock.candles);
+  const minPct = options.minStopPct ?? FLOW_RR_SETTINGS.minStopPct;
+  const minAtr = options.minStopAtr ?? FLOW_RR_SETTINGS.minStopAtr1m;
+  if (distance < (minPct / 100) * price || (atr != null && distance < minAtr * atr)) return { held: 'noise', plan: null };
+  const gate = options.gate;
+  if (!gate) return { held: null, plan: null };
+  const row = gate.live ? gate.rows.get(stock.symbol) : undefined;
+  if (!row || row.status !== 'qualified' || row.direction !== (kind === 'buy' ? 'long' : 'short')) return { held: 'gate', plan: null };
+  return { held: null, plan: { setup: row.setup_label, horizon: row.horizon, rr: row.rr_ratio, score: row.score, stop: row.stop_loss, target1: row.target_1 } };
+}
+
+export function reconcileSignals(previous: readonly FlowSignal[], flow: MarketFlow, wallNow: number = Date.now(), dismissed: readonly string[] = [], options: ReconcileOptions = {}): FlowSignal[] {
+  const staleAfter = options.staleAfterMinutes ?? STALE_AFTER_MINUTES;
   const bySymbol = new Map(flow.stocks.map(stock => [stock.symbol, stock]));
   const known = new Set([...previous.map(signal => signal.id), ...dismissed]);
   let changed = false;
@@ -234,7 +308,7 @@ export function reconcileSignals(previous: readonly FlowSignal[], flow: MarketFl
       changed = true;
       return { ...signal, decision: 'closed' as const, decidedAt: now, decidedPrice: price, closedBy: by, updatedAt: wallNow };
     }
-    const check = staleCheck(signal, stock, now);
+    const check = staleCheck(signal, stock, now, staleAfter);
     if (!check) return signal;
     changed = true;
     const stale: FlowSignal = { ...signal, state: 'stale', staleAt: now, staleReason: check.reason, outcome: check.outcome, exitPrice: priceOf(stock) };
@@ -246,22 +320,26 @@ export function reconcileSignals(previous: readonly FlowSignal[], flow: MarketFl
     const id = `${stock.symbol}:${zone.from}`;
     if (known.has(id)) continue;
     const kind: SignalKind = stock.side === 'bullish' ? 'buy' : 'sell';
+    const stop = kind === 'buy' ? zone.low : zone.high;
+    // A held zone is not logged: it may still become a trigger on a later reading.
+    const check = triggerCheck(stock, kind, stop, options);
+    if (check.held) continue;
     const signal: FlowSignal = {
       id, symbol: stock.symbol, kind, triggeredAt: zone.to,
-      entryLow: zone.low, entryHigh: zone.high, stop: kind === 'buy' ? zone.low : zone.high,
+      entryLow: zone.low, entryHigh: zone.high, stop,
       target: targetOf(stock, kind, zone.low, zone.high),
       state: 'active', staleAt: null, staleReason: null, outcome: null, exitPrice: null,
       decision: null, decisionWhy: null, decidedAt: null, decidedPrice: null, closedBy: null, hold: null, updatedAt: wallNow,
-      context: contextOf(stock, flow, zone, wallNow),
+      context: { ...contextOf(stock, flow, zone, wallNow), plan: check.plan },
     };
     const now = clockAt(stock, flow);
-    const check = staleCheck(signal, stock, now);
+    const stale = staleCheck(signal, stock, now, staleAfter);
     // First read already stale: it was never in play, so it asks nothing of the reader.
-    next.push(check ? { ...signal, state: 'stale', staleAt: now, staleReason: check.reason, outcome: check.outcome, exitPrice: priceOf(stock), decision: 'missed', decisionWhy: 'First read after it had already gone stale: never in play.' } : signal);
+    next.push(stale ? { ...signal, state: 'stale', staleAt: now, staleReason: stale.reason, outcome: stale.outcome, exitPrice: priceOf(stock), decision: 'missed', decisionWhy: 'First read after it had already gone stale: never in play.' } : signal);
     changed = true;
   }
   if (!changed) return previous as FlowSignal[];
-  return next.sort((a, b) => b.triggeredAt - a.triggeredAt || a.symbol.localeCompare(b.symbol)).slice(0, MAX_SIGNALS);
+  return next.sort((a, b) => b.triggeredAt - a.triggeredAt || a.symbol.localeCompare(b.symbol)).slice(0, options.maxSignals ?? MAX_SIGNALS);
 }
 
 const KEY = 'orderFlow:signals:v4';

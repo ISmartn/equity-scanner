@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "dev": "npx concurrently -k -n backend,frontend -c blue,green \"npm run dev:backend\" \"npm run dev:frontend\"",
-    "dev:backend": "cd backend && .venv/bin/uvicorn app.main:app --reload --port 9000",
+    "dev:backend": "cd backend && .venv/bin/uvicorn app.main:app --reload --timeout-graceful-shutdown 5 --port 9000",
     "dev:frontend": "cd frontend && npm run dev",
     "setup:backend": "cd backend && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt",
     "setup:frontend": "cd frontend && npm install",
@@ -20,6 +20,9 @@
     "scanner:outcomes": "cd backend && .venv/bin/python scripts/evaluate_signal_outcomes.py",
     "scanner:failures": "cd backend && .venv/bin/python scripts/analyze_scanner_failures.py",
     "scanner:july20d": "cd backend && .venv/bin/python scripts/analyze_july_20d_exhaustion.py",
+    "order-flow:replay": "cd frontend && npx esbuild scripts/orderFlowReplay.ts --bundle --platform=node --format=esm --log-level=warning --outfile=node_modules/.cache/order-flow-replay.mjs && node node_modules/.cache/order-flow-replay.mjs",
+    "order-flow:export": "cd frontend && npx esbuild scripts/orderFlowExportTriggers.ts --bundle --platform=node --format=esm --log-level=warning --outfile=node_modules/.cache/order-flow-export.mjs && node node_modules/.cache/order-flow-export.mjs",
+    "order-flow:backtest": "cd backend && .venv/bin/python scripts/backtest_order_flow.py && .venv/bin/python scripts/analyze_backtest.py && .venv/bin/python scripts/validate_order_flow_enhancements.py",
     "livescan:backtest": "cd backend && .venv/bin/python scripts/backtest_live_calls.py",
     "setups:build": "cd backend && .venv/bin/python scripts/build_setup_watchlist.py",
     "setups:fit": "cd backend && .venv/bin/python scripts/fit_early_setup.py",

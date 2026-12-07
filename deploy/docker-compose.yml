@@ -1,0 +1,44 @@
+# Runs on the VM from /opt/app:  docker compose -f /opt/app/docker-compose.yml up -d
+name: equity-scan-lab
+
+services:
+  backend:
+    image: equity-scan-lab-backend:latest
+    container_name: equity-scan-lab-backend
+    restart: unless-stopped
+    env_file:
+      - /opt/app/.env
+    environment:
+      # Sized for a 1 GB VM.
+      MALLOC_ARENA_MAX: "2"
+      LIVE_SCAN_UNIVERSE: fno
+      LIVE_SCAN_RANK_SEC: "1.0"
+      LIVE_SCAN_IDLE_RANK_SEC: "15"
+      SETUP_FILINGS_POLL: "0"
+    volumes:
+      - /opt/app/data:/app/data:Z
+      - /opt/app/backend-data:/app/backend/data:Z
+    ports:
+      - "127.0.0.1:9000:9000"
+    mem_limit: 900m
+    memswap_limit: 1800m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Nightly candle ingest, started by /etc/cron.d/equity-scan-lab-ingest.
+  ingest:
+    image: equity-scan-lab-backend:latest
+    profiles: ["jobs"]
+    env_file:
+      - /opt/app/.env
+    environment:
+      MALLOC_ARENA_MAX: "2"
+    volumes:
+      - /opt/app/data:/app/data:Z
+      - /opt/app/backend-data:/app/backend/data:Z
+    command: ["python", "scripts/ingest_daily.py"]
+    mem_limit: 600m
+    memswap_limit: 1200m

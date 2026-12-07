@@ -27,7 +27,13 @@ NSE_SYMBOL_BY_INTERNAL: dict[str, str] = {v: k for k, v in SYMBOL_ALIASES.items(
 INDEX_INSTRUMENT_KEYS: dict[str, str] = {
     "NIFTY": "NSE_INDEX|Nifty 50",
     "BANKNIFTY": "NSE_INDEX|Nifty Bank",
+    "FINNIFTY": "NSE_INDEX|Nifty Fin Service",
+    "MIDCPNIFTY": "NSE_INDEX|NIFTY MID SELECT",
+    "NIFTYNXT50": "NSE_INDEX|Nifty Next 50",
     "SENSEX": "BSE_INDEX|SENSEX",
+    "BANKEX": "BSE_INDEX|BANKEX",
+    "FOCIT": "BSE_INDEX|FOCIT",
+    "SENSEX50": "BSE_INDEX|SENSEX50",
 }
 
 EQUITY_INSTRUMENT_KEYS: dict[str, str] = {

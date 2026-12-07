@@ -133,11 +133,13 @@ export function timeTicks(t0: number, t1: number, plotPx: number, window: FlowWi
 
 /**
  * The lines each side names: the largest moves up and down by the window's
- * change, futures readings only (the same order as the tiles), N per side;
- * `except` (the index, drawn as the reference line) is never one of them.
+ * change, futures readings only, N per side (the tiles go by strength, so the
+ * order is the move's own); `except` (the index, drawn as the reference line)
+ * is never one of them.
  */
 export function namedLines(flow: Pick<MarketFlow, 'bullish' | 'bearish'>, perSide: number, drawn: ReadonlySet<string>, except: string | null = null): { up: FlowStock[]; down: FlowStock[] } {
-  const pick = (list: readonly FlowStock[]) => list.filter(stock => stock.source === 'futures' && stock.symbol !== except && drawn.has(stock.symbol)).slice(0, perSide);
+  const pick = (list: readonly FlowStock[]) => list.filter(stock => stock.source === 'futures' && stock.symbol !== except && drawn.has(stock.symbol))
+    .sort((a, b) => Math.abs(b.changePct ?? 0) - Math.abs(a.changePct ?? 0) || a.symbol.localeCompare(b.symbol)).slice(0, perSide);
   return { up: pick(flow.bullish), down: pick(flow.bearish) };
 }
 

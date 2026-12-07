@@ -26,3 +26,9 @@ experiments/x-tweet-fetcher-test/.venv/
 experiments/x-tweet-fetcher-test/out/
 experiments/x-tweet-fetcher-test/src/# Fitted from the local candle database by `npm run setups:fit`
 data/early_setup_weights.json
+
+# Production deployment secrets
+deploy/*.env
+deploy/.env*
+data/trading.db.*
+data/momentum_rr_quotes/

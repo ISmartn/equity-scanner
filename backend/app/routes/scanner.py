@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import date
+from datetime import date, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query
@@ -15,6 +15,8 @@ from ..services.market_calendar import trading_days_in_month_through, trading_da
 from ..services.scanner.engine import DEFAULT_SCANNER_CONCURRENCY, run_scanner
 from ..services.scanner.fo_enrich import enrich_scanner_results
 from ..services.scanner.fo_sync import load_fno_symbol_set_sync
+from ..services.scanner.odds import load_odds_table, odds_for_signal
+from ..services.scanner.outcomes import evaluate_and_store_outcomes
 from ..services.scanner.timing import enrich_signal_timing, passes_timing_filters
 
 logger = logging.getLogger(__name__)
@@ -79,6 +81,7 @@ class PatternSignalRow(BaseModel):
     volume: int | None = None
     daily_return_pct: float | None = None
     details: dict
+    odds: dict | None = None
 
 
 class ScannerResultsResponse(BaseModel):
@@ -125,6 +128,18 @@ def _batch_dates_for_mode(batch: ScannerBatchMode, trade_date: str) -> list[str]
     return [trade_date]
 
 
+OUTCOME_REFRESH_DAYS = 45
+
+
+def _refresh_recent_outcomes(scan_date: str) -> None:
+    """Outcomes of the last few weeks' alerts move as candles arrive; older ones are settled."""
+    since = (date.fromisoformat(scan_date) - timedelta(days=OUTCOME_REFRESH_DAYS)).isoformat()
+    try:
+        evaluate_and_store_outcomes(trade_date_from=since, with_report=False)
+    except Exception:
+        logger.exception("Signal outcome refresh failed")
+
+
 def _clear_batch_fields() -> None:
     _scanner_status["batch_mode"] = None
     _scanner_status["batch_dates"] = None
@@ -141,6 +156,7 @@ async def _run_scanner_job(trade_date: str | None) -> None:
             concurrency=DEFAULT_SCANNER_CONCURRENCY,
         )
         _scanner_status["last_result"] = result
+        _refresh_recent_outcomes(result["trade_date"])
     except Exception as exc:
         logger.exception("Scanner run failed")
         _scanner_status["last_result"] = {"error": str(exc), "status": "failed"}
@@ -187,6 +203,7 @@ async def _run_scanner_batch_job(batch: ScannerBatchMode, trade_date: str, dates
             "runs": run_results,
         }
         _scanner_status["trade_date"] = dates[-1]
+        _refresh_recent_outcomes(dates[0])
     except Exception as exc:
         logger.exception("Scanner batch run failed")
         _scanner_status["last_result"] = {
@@ -392,6 +409,8 @@ async def scanner_results(
     derivatives = store.load_derivative_metrics_for_date(trade_iso)
     # Always refresh fo_overlay from DB (stored signals may predate FO overlay or lack enrichment).
     rows = enrich_scanner_results(rows, derivatives)
+    odds_table = load_odds_table(store, trade_iso)
+    rows = [{**row, "odds": odds_for_signal(odds_table, row)} for row in rows]
     return ScannerResultsResponse(
         trade_date=trade_iso,
         total=total,
