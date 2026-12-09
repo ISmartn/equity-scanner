@@ -9,6 +9,7 @@ import {
   type Time,
 } from "lightweight-charts";
 import type { GrimesChartGuideSection, GrimesChartPayload } from "@/lib/api";
+import { addSmaOverlay } from "@/lib/chartSma";
 import { istChartLocalization, istTimeScaleOptions } from "@/lib/chartTime";
 import { wildersRsiSeries } from "@/lib/indicators";
 import { GrimesChartLegend } from "./GrimesChartLegend";
@@ -243,15 +244,14 @@ export function GrimesChart({
       wickUpColor: "#22c55e",
       wickDownColor: "#ef4444",
     });
-    candles.setData(
-      data.candles.map((c) => ({
-        time: c.date as Time,
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-      })),
-    );
+    const candleData = data.candles.map((c) => ({
+      time: c.date as Time,
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+    }));
+    candles.setData(candleData);
 
     if (overlays.mas && data.ema20.length) {
       const ema = chart.addLineSeries({
@@ -263,16 +263,7 @@ export function GrimesChart({
       });
       ema.setData(data.ema20.map((p) => ({ time: p.time as Time, value: p.value })));
     }
-    if (overlays.mas && data.sma50.length) {
-      const sma = chart.addLineSeries({
-        color: "#fbbf24",
-        lineWidth: 2,
-        priceLineVisible: false,
-        lastValueVisible: true,
-        title: "50 SMA",
-      });
-      sma.setData(data.sma50.map((p) => ({ time: p.time as Time, value: p.value })));
-    }
+    if (overlays.mas) addSmaOverlay(chart).setBars(candleData);
     if (overlays.keltner && data.kc_upper.length) {
       const up = chart.addLineSeries({
         color: "rgba(148,163,184,0.45)",
@@ -445,7 +436,7 @@ export function GrimesChart({
         row("Close", formatPrice(bar.close), "#f1f5f9") +
         row("Move", formatMovePct(bar.movePct), moveColor) +
         row("20 EMA", formatPrice(bar.ema20), "#38bdf8") +
-        row("50 SMA", formatPrice(bar.sma50), "#fbbf24") +
+        row("50 SMA", formatPrice(bar.sma50), "#f472b6") +
         (bar.kcUpper != null && bar.kcLower != null
           ? row("Keltner", `${formatPrice(bar.kcLower)} – ${formatPrice(bar.kcUpper)}`, "#cbd5f5")
           : "") +
@@ -558,7 +549,7 @@ export function GrimesChart({
                 20 EMA <span className="font-mono text-sky-400">{formatPrice(markedBar.ema20)}</span>
               </span>
               <span>
-                50 SMA <span className="font-mono text-amber-300">{formatPrice(markedBar.sma50)}</span>
+                50 SMA <span className="font-mono text-pink-400">{formatPrice(markedBar.sma50)}</span>
               </span>
               {markedBar.kcUpper != null && markedBar.kcLower != null ? (
                 <span>

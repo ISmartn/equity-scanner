@@ -13,6 +13,7 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import type { NiftyCandlePoint } from "@/lib/api";
+import { addSmaOverlay, type SmaOverlay } from "@/lib/chartSma";
 import { bollingerBandsSeries, wildersRsiSeries } from "@/lib/indicators";
 import { istChartLocalization, istTimeScaleOptions } from "@/lib/chartTime";
 
@@ -129,6 +130,7 @@ export function NiftyChart({
   const bbUpperRef = useRef<ISeriesApi<"Line"> | null>(null);
   const bbMiddleRef = useRef<ISeriesApi<"Line"> | null>(null);
   const bbLowerRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const smaRef = useRef<SmaOverlay | null>(null);
   const tooltipRef = useRef<HTMLDivElement | null>(null);
   const showRsiRef = useRef(showRsi);
   const overlayMode = rsiOverlays != null;
@@ -295,9 +297,11 @@ export function NiftyChart({
       color: b.close >= b.open ? "rgba(34, 197, 94, 0.45)" : "rgba(239, 68, 68, 0.45)",
     }));
 
+    const sma = addSmaOverlay(chart);
     try {
       candleSeries.setData(candleData);
       volumeSeries.setData(volumeData);
+      sma.setBars(normalizedBars);
     } catch (exc) {
       console.warn("NiftyChart OHLC setData failed", exc);
     }
@@ -343,6 +347,7 @@ export function NiftyChart({
     chartRef.current = chart;
     candleSeriesRef.current = candleSeries;
     volumeSeriesRef.current = volumeSeries;
+    smaRef.current = sma;
 
     const onResize = () => {
       if (containerRef.current && chartRef.current) {
@@ -365,6 +370,7 @@ export function NiftyChart({
       chartRef.current = null;
       candleSeriesRef.current = null;
       volumeSeriesRef.current = null;
+      smaRef.current = null;
       rsiSeriesRef.current = null;
       rsiOverlayRefs.current = new Map();
       rsiGuideRef.current = null;
@@ -396,6 +402,7 @@ export function NiftyChart({
     try {
       candleSeries.setData(candleData);
       volumeSeries.setData(volumeData);
+      smaRef.current?.setBars(normalizedBars);
     } catch (exc) {
       console.warn("NiftyChart OHLC refresh failed", exc);
     }

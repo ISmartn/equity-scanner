@@ -4,6 +4,7 @@ import { copyTextToClipboard } from "@/lib/timelineExport";
 export const SCANNER_PATTERN_LABELS: Record<ScannerPatternId, string> = {
   vcp: "VCP",
   high_tight_flag: "High Tight Flag",
+  pole_flag: "Pole & Flag",
   pocket_pivot: "Pocket Pivot",
   pocket_pivot_setup: "Pocket Pivot Setup",
   inside_bar_cluster: "Inside Bar Cluster",
@@ -19,6 +20,7 @@ export const EARLY_SETUP_PATTERNS: ScannerPatternId[] = [
   "vcp",
   "inside_bar_cluster",
   "high_tight_flag",
+  "pole_flag",
   "pocket_pivot_setup",
   "tight_range_near_pivot",
   "darvas_pre_setup",
@@ -199,6 +201,12 @@ export function describeScannerWhy(row: ScannerPatternSignal): string {
     case "high_tight_flag":
       if (d.flagpole_pct != null) parts.push(`Flagpole +${d.flagpole_pct}%`);
       if (d.flag_depth_pct != null) parts.push(`Flag depth ${d.flag_depth_pct}%`);
+      break;
+    case "pole_flag":
+      if (d.pole_pct != null) parts.push(`Pole +${d.pole_pct}% in ${d.pole_bars} bars`);
+      if (d.flag_bars != null) parts.push(`${d.flag_bars}-bar flag, ${d.flag_retrace_pct}% retrace`);
+      if (d.volume_contracting === true) parts.push("Flag volume contracting");
+      if (d.flag_high != null) parts.push(`Pivot ${d.flag_high}, stop ${d.stop_price}, target ${d.target_price}`);
       break;
     case "pocket_pivot":
       if (d.in_base != null) parts.push(d.in_base ? "In base near 52w high" : "Outside base context");

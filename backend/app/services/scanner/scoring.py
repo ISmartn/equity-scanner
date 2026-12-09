@@ -26,6 +26,7 @@ DEFAULT_MIN_SCORES: dict[str, float] = {
     "power_gap": 85.0,
     "tight_range_near_pivot": 80.0,
     "darvas_pre_setup": 80.0,
+    "pole_flag": 80.0,
 }
 
 # Pattern quality gates (Phase 3 + failure-pattern recalibration).
@@ -44,6 +45,19 @@ VCP_BREAKOUT_LOOKBACK = 10
 VCP_NEAR_PIVOT_PCT = 3.0  # setup when within this % below pivot
 TIGHT_RANGE_MAX_PCT = 5.0
 TIGHT_RANGE_NEAR_PIVOT_PCT = 5.0
+
+# Pole & flag (classic bull flag). Poles >= MAX_POLE_PCT are left to high_tight_flag.
+POLE_FLAG_MIN_POLE_PCT = 8.0
+POLE_FLAG_MAX_POLE_PCT = 30.0
+POLE_FLAG_MAX_POLE_BARS = 12
+POLE_FLAG_MIN_POLE_PCT_PER_BAR = 1.5
+POLE_FLAG_MIN_FLAG_BARS = 3
+POLE_FLAG_MAX_FLAG_BARS = 12
+POLE_FLAG_MAX_RETRACE = 0.5  # fraction of pole height
+POLE_FLAG_MAX_DEPTH_PCT = 12.0
+POLE_FLAG_MAX_FLAG_SLOPE_PCT = 0.5  # flag closes may drift down/sideways, not climb
+POLE_FLAG_NEAR_PIVOT_PCT = 4.0
+POLE_FLAG_MAX_EXTENSION_PCT = 5.0
 
 # Composite / ranking overlays (Phase 2).
 EXTENSION_SOFT_THRESHOLD_PCT = 12.0
@@ -125,10 +139,10 @@ def passes_hard_extension_gate(
     pre_20d_return_pct: float | None,
     details: dict[str, Any] | None = None,
 ) -> bool:
-    """Reject chase setups; HTF with shallow flag may pass."""
+    """Reject chase setups; HTF / pole-flag with shallow flag may pass."""
     if pre_20d_return_pct is None or pre_20d_return_pct <= HARD_EXTENSION_PRE_20D_PCT:
         return True
-    if pattern_type == "high_tight_flag":
+    if pattern_type in ("high_tight_flag", "pole_flag"):
         flag_depth = (details or {}).get("flag_depth_pct")
         if flag_depth is not None and float(flag_depth) <= HTF_EXTENSION_EXCEPTION_FLAG_DEPTH_PCT:
             return True

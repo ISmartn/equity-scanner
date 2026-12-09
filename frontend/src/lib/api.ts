@@ -524,6 +524,7 @@ export async function syncStockFundamentals(
 export type ScannerPatternId =
   | "vcp"
   | "high_tight_flag"
+  | "pole_flag"
   | "pocket_pivot"
   | "pocket_pivot_setup"
   | "inside_bar_cluster"
@@ -549,6 +550,20 @@ export interface ScannerPatternSignal {
   daily_return_pct?: number | null;
   details: Record<string, unknown>;
   odds?: ScannerOdds | null;
+  plan?: ScannerTradePlan | null;
+}
+
+/** Entry, stop and targets from the pattern's structure; risk is entry − stop. */
+export interface ScannerTradePlan {
+  entry: number;
+  entry_basis: string;
+  entry_type: "close" | "buy_stop";
+  stop: number;
+  stop_basis: string;
+  risk_pct: number;
+  risk_atr: number;
+  atr: number;
+  targets: Array<{ price: number; r: number; basis: string }>;
 }
 
 /** Share of similar past alerts that hit +target×ATR before −stop×ATR within `horizon` sessions. */

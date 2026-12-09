@@ -17,6 +17,7 @@ from ..services.scanner.fo_enrich import enrich_scanner_results
 from ..services.scanner.fo_sync import load_fno_symbol_set_sync
 from ..services.scanner.odds import load_odds_table, odds_for_signal
 from ..services.scanner.outcomes import evaluate_and_store_outcomes
+from ..services.scanner.plan import build_trade_plan
 from ..services.scanner.timing import enrich_signal_timing, passes_timing_filters
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,7 @@ router = APIRouter(prefix="/api/scanner", tags=["scanner"])
 PATTERN_TYPES = (
     "vcp",
     "high_tight_flag",
+    "pole_flag",
     "pocket_pivot",
     "pocket_pivot_setup",
     "inside_bar_cluster",
@@ -35,6 +37,7 @@ PATTERN_TYPES = (
 )
 
 ScannerBatchMode = Literal["single", "month", "last_7"]
+PLAN_CANDLES = 30
 
 _scanner_status: dict = {
     "running": False,
@@ -82,6 +85,7 @@ class PatternSignalRow(BaseModel):
     daily_return_pct: float | None = None
     details: dict
     odds: dict | None = None
+    plan: dict | None = None
 
 
 class ScannerResultsResponse(BaseModel):
@@ -410,7 +414,14 @@ async def scanner_results(
     # Always refresh fo_overlay from DB (stored signals may predate FO overlay or lack enrichment).
     rows = enrich_scanner_results(rows, derivatives)
     odds_table = load_odds_table(store, trade_iso)
-    rows = [{**row, "odds": odds_for_signal(odds_table, row)} for row in rows]
+    candles = {
+        ticker: store.get_recent_candles_for_scan(ticker, limit=PLAN_CANDLES, as_of_date=trade_iso)
+        for ticker in {row["ticker"] for row in rows}
+    }
+    rows = [
+        {**row, "odds": odds_for_signal(odds_table, row), "plan": build_trade_plan(row, candles[row["ticker"]])}
+        for row in rows
+    ]
     return ScannerResultsResponse(
         trade_date=trade_iso,
         total=total,
@@ -495,6 +506,7 @@ async def scanner_patterns() -> dict:
         "patterns": [
             {"id": "vcp", "label": "VCP", "type": "macro"},
             {"id": "high_tight_flag", "label": "High Tight Flag", "type": "macro"},
+            {"id": "pole_flag", "label": "Pole & Flag", "type": "macro"},
             {"id": "pocket_pivot", "label": "Pocket Pivot", "type": "micro"},
             {"id": "pocket_pivot_setup", "label": "Pocket Pivot Setup", "type": "micro"},
             {"id": "inside_bar_cluster", "label": "Inside Bar Cluster", "type": "micro"},

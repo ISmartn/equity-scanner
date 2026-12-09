@@ -8,19 +8,18 @@ interface FlowSectorsProps {
   sectors: readonly FlowSector[];
   /** The whole board, for the spread of moves above the rail (desktop). */
   flow?: MarketFlow;
-  /** On a desktop the rail is split at the zero rule: sectors up above it, sectors down below it. */
-  split: boolean;
+  /** On a desktop the sectors are a rail beside the chart, under the spread of moves. */
+  rail: boolean;
 }
 
 /**
  * The sectors, leader to laggard by the median move of their underlyings:
  * the name, the median, and a bar as long as the move against the largest.
- * On a desktop board the rail stands left of the chart and is split at the
- * zero rule, so the sectors that rose sit level with the Bullish half and
- * those that fell with the Bearish. Hover lights a sector's lines and tiles;
- * a click keeps them lit.
+ * On a desktop board the rail stands left of the chart as one list, gainers
+ * and losers together, under the spread of moves. Hover lights a sector's
+ * lines and tiles; a click keeps them lit.
  */
-export const FlowSectors = memo(function FlowSectors({ sectors, split, flow }: FlowSectorsProps) {
+export const FlowSectors = memo(function FlowSectors({ sectors, rail, flow }: FlowSectorsProps) {
   const focus = useFlowFocus();
   const measured = sectors.filter(sector => sector.changePct != null);
   const largest = Math.max(0.01, ...measured.map(sector => Math.abs(sector.changePct ?? 0)));
@@ -46,27 +45,21 @@ export const FlowSectors = memo(function FlowSectors({ sectors, split, flow }: F
   const list = (items: readonly FlowSector[], label: string, empty: ReactNode) => (
     <ul className="mf-sectors__list" aria-label={label}>{items.length ? items.map(row) : <li className="mf-sectors__none">{empty}</li>}</ul>
   );
-  if (!split) {
-    return (
-      <nav className="mf-sectors" aria-label="Sectors, leader to laggard">
-        <h3 className="mf-sectors__title">Sectors <small>median move</small></h3>
-        {list(measured, 'Sectors', 'Not measured yet')}
-      </nav>
-    );
+  const body = (
+    <>
+      <h3 className="mf-sectors__title">Sectors <small>median move</small></h3>
+      {list(measured, 'Sectors', 'Not measured yet')}
+    </>
+  );
+  if (!rail) {
+    return <nav className="mf-sectors" aria-label="Sectors, leader to laggard">{body}</nav>;
   }
-  const up = measured.filter(sector => (sector.changePct ?? 0) >= 0);
-  const down = measured.filter(sector => (sector.changePct ?? 0) < 0);
   return (
-    <nav className="mf-sectors is-split" aria-label="Sectors, leader to laggard">
-      <div className="mf-sectors__half is-up">
+    <nav className="mf-sectors is-rail" aria-label="Sectors, leader to laggard">
+      <div className="mf-sectors__scroll">
         {flow && <FlowSpread flow={flow} />}
-        {/* The title rides with the list down to the zero rule. */}
-        <div className="mf-sectors__end">
-          <h3 className="mf-sectors__title">Sectors <small>median move</small></h3>
-          {list(up, 'Sectors up', 'None up')}
-        </div>
+        {body}
       </div>
-      <div className="mf-sectors__half is-down">{list(down, 'Sectors down', 'None down')}</div>
     </nav>
   );
 });

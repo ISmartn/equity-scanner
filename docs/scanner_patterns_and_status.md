@@ -30,6 +30,7 @@ A **pattern** is a named chart setup detected on the **scan date’s daily bar**
 |----------------------|--------------------------|----------|------------------|
 | `vcp` | VCP | Macro structure | Volatility contracting in a base; price breaks above a 10-day pivot |
 | `high_tight_flag` | High Tight Flag | Macro structure | Sharp flagpole rally, then a tight low-volume flag |
+| `pole_flag` | Pole & Flag | Macro setup/trigger | 8–30% pole in ≤15 bars, then a 3–12 bar flag retracing ≤50%; trigger on close above flag high |
 | `pocket_pivot` | Pocket Pivot | Micro trigger | Up-day with volume exceeding any recent down-day volume |
 | `inside_bar_cluster` | Inside Bar Cluster | Micro setup/trigger | Wide “mother” bar, then nested inside bars; breakout optional |
 | `power_gap` | Power Gap | Micro trigger | Large gap-up on heavy volume with a strong close (not earnings-verified) |

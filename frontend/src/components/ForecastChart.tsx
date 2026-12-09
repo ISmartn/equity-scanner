@@ -9,6 +9,7 @@ import {
   type Time,
 } from "lightweight-charts";
 import type { ForecastPayload } from "@/lib/api";
+import { addSmaOverlay } from "@/lib/chartSma";
 import { DEFAULT_VISIBLE_TRADING_DAYS } from "@/lib/chartTimeScale";
 
 interface ForecastChartProps {
@@ -125,6 +126,7 @@ export function ForecastChart({ data, loading, fillHeight = false }: ForecastCha
     });
 
     candleSeries.setData(candleData);
+    addSmaOverlay(chart).setBars(candleData);
     medianSeries.setData(medianData);
     upperSeries.setData(upperData);
     lowerSeries.setData(lowerData);

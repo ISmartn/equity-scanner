@@ -83,7 +83,10 @@ const SETUP_ROWS: LegendRow[] = [
 
 const LINE_ROWS = [
   { label: "20 EMA", color: "#38bdf8", note: "Short-term value / pullback magnet." },
-  { label: "50 SMA", color: "#fbbf24", note: "Deeper trend value." },
+  { label: "20 SMA", color: "#2dd4bf", note: "Short-term trend." },
+  { label: "50 SMA", color: "#f472b6", note: "Deeper trend value." },
+  { label: "100 SMA", color: "#a3e635", note: "Intermediate trend." },
+  { label: "200 SMA", color: "#818cf8", note: "Long-term trend; above it is a bull market for the stock." },
   { label: "Keltner ±", color: "#94a3b8", note: "EMA ± 1.5× ATR envelope." },
   { label: "Entry", color: "#38bdf8", note: "Trigger level for the active setup." },
   { label: "Stop", color: "#fb7185", note: "Where the idea is wrong (dashed)." },

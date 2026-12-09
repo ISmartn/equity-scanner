@@ -470,3 +470,9 @@
 # ingest started 2026-12-06T16:13:41.091156+00:00 since_last=True concurrency=6 profiles=2641
 2026-12-06T16:16:28.936551+00:00	error	SMLMAH-RE	Upstox API error [400]: {"status":"error","errors":[{"errorCode":"UDAPI100011","message":"Invalid Instrument key","propertyPath":null,"invalidValue":null,"error_code":"UDAPI100011","property_path":null,"invalid_value":null}]}
 2026-12-06T16:16:28.957689+00:00	skip	SMLMAH-RE	marked ingest_skip (upstox_invalid_instrument)
+
+# ingest started 2026-12-08T04:23:13.412122+00:00 since_last=True concurrency=4 profiles=1600
+
+# ingest started 2026-12-08T04:54:36.607665+00:00 since_last=True concurrency=4 profiles=76
+
+# ingest started 2026-12-09T06:01:46.660179+00:00 since_last=True concurrency=4 profiles=1600

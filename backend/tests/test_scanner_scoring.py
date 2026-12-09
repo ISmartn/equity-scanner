@@ -7,6 +7,7 @@ import pandas as pd
 from app.services.scanner.patterns import (
     score_darvas_pre_setup,
     score_pocket_pivot_setup,
+    score_pole_flag,
     score_tight_range_near_pivot,
     score_vcp,
 )
@@ -225,6 +226,110 @@ def test_darvas_pre_setup_breakout_is_trigger() -> None:
     assert hit.triggered_today is True
     assert hit.setup_ready is False
     assert hit.details.get("stage") == "breakout"
+
+
+def _pole_flag_rows(*, pole_gain: float = 0.20, flag_drop: float = 0.04) -> list[dict]:
+    """60-bar gentle uptrend, 6-bar volume pole, 6-bar drifting low-volume flag."""
+    rows = []
+    price = 90.0
+    for i in range(60):
+        price += 0.15
+        rows.append(
+            {
+                "date": f"d{i:03d}",
+                "open": price - 0.2,
+                "high": price + 0.5,
+                "low": price - 0.5,
+                "close": price,
+                "volume": 500_000,
+            }
+        )
+    base = price
+    step = base * pole_gain / 6
+    for i in range(6):
+        price += step
+        rows.append(
+            {
+                "date": f"p{i}",
+                "open": price - step * 0.8,
+                "high": price + 0.3,
+                "low": price - step * 0.9,
+                "close": price,
+                "volume": 1_500_000,
+            }
+        )
+    top = price
+    for i in range(6):
+        price = top * (1 - flag_drop * (i + 1) / 6)
+        rows.append(
+            {
+                "date": f"f{i}",
+                "open": price + 0.3,
+                "high": price + 0.8,
+                "low": price - 0.6,
+                "close": price,
+                "volume": 600_000,
+            }
+        )
+    return rows
+
+
+def _append_bar(rows: list[dict], close: float, volume: int) -> pd.DataFrame:
+    rows.append(
+        {
+            "date": "today",
+            "open": close - 0.5,
+            "high": close + 0.3,
+            "low": close - 0.8,
+            "close": close,
+            "volume": volume,
+        }
+    )
+    return _make_df(rows)
+
+
+def test_pole_flag_setup_near_flag_high() -> None:
+    rows = _pole_flag_rows()
+    flag_high = max(r["high"] for r in rows[-6:])
+    hit = score_pole_flag(_append_bar(rows, flag_high * 0.985, 550_000))
+    assert hit is not None
+    assert hit.pattern_type == "pole_flag"
+    assert hit.setup_ready is True
+    assert hit.triggered_today is False
+    assert 15.0 <= hit.details["pole_pct"] < 30.0
+    assert hit.details["volume_contracting"] is True
+    assert hit.details["stop_price"] == hit.details["flag_low"]
+
+
+def test_pole_flag_breakout_is_trigger() -> None:
+    rows = _pole_flag_rows()
+    flag_high = max(r["high"] for r in rows[-6:])
+    hit = score_pole_flag(_append_bar(rows, flag_high * 1.01, 1_200_000))
+    assert hit is not None
+    assert hit.triggered_today is True
+    assert hit.details["stage"] == "breakout"
+    assert hit.details["breakout_volume"] is True
+
+
+def test_pole_flag_rejects_deep_flag() -> None:
+    rows = _pole_flag_rows(flag_drop=0.13)
+    hit = score_pole_flag(_append_bar(rows, rows[-1]["close"], 500_000))
+    assert hit is None
+
+
+def test_pole_flag_leaves_big_poles_to_htf() -> None:
+    rows = _pole_flag_rows(pole_gain=0.45)
+    flag_high = max(r["high"] for r in rows[-6:])
+    hit = score_pole_flag(_append_bar(rows, flag_high * 0.99, 500_000))
+    assert hit is None
+
+
+def test_hard_extension_gate_allows_shallow_pole_flag() -> None:
+    assert passes_hard_extension_gate(
+        pattern_type="pole_flag",
+        pre_20d_return_pct=28.0,
+        details={"flag_depth_pct": 6.0},
+    ) is True
 
 
 def test_pocket_pivot_setup_requires_building_not_max() -> None:

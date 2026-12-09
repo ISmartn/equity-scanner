@@ -110,6 +110,7 @@ Eligible universe: `list_scan_eligible_tickers(min_bars=250)` — symbols with e
 |----|------|------|-------------|
 | `vcp` | Volatility Contraction Pattern | Macro structure | Scored contractions + volume dry-up |
 | `high_tight_flag` | High Tight Flag | Macro structure | Flagpole + tight flag consolidation |
+| `pole_flag` | Pole & Flag | Macro setup/trigger | 8–30% pole, shallow low-volume flag; stop = flag low, target = measured move |
 | `pocket_pivot` | Pocket Pivot | Micro trigger | Up-day volume vs prior down-days |
 | `inside_bar_cluster` | Inside Bar Cluster | Micro setup/trigger | Mother bar + 2–3 inside bars |
 | `power_gap` | Power Gap | Micro trigger | Gap-up + volume (not earnings-confirmed) |

@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from .scoring import (
@@ -10,6 +11,17 @@ from .scoring import (
     MIN_CLOSE_POSITION_POCKET,
     MIN_VOLUME_Z_POCKET,
     MIN_VOLUME_Z_POWER_GAP,
+    POLE_FLAG_MAX_DEPTH_PCT,
+    POLE_FLAG_MAX_EXTENSION_PCT,
+    POLE_FLAG_MAX_FLAG_BARS,
+    POLE_FLAG_MAX_FLAG_SLOPE_PCT,
+    POLE_FLAG_MAX_POLE_BARS,
+    POLE_FLAG_MAX_POLE_PCT,
+    POLE_FLAG_MAX_RETRACE,
+    POLE_FLAG_MIN_FLAG_BARS,
+    POLE_FLAG_MIN_POLE_PCT,
+    POLE_FLAG_MIN_POLE_PCT_PER_BAR,
+    POLE_FLAG_NEAR_PIVOT_PCT,
     PREFERRED_VCP_BASE_DEPTH_PCT,
     TIGHT_RANGE_MAX_PCT,
     TIGHT_RANGE_NEAR_PIVOT_PCT,
@@ -630,9 +642,135 @@ def score_darvas_pre_setup(df: pd.DataFrame) -> PatternHit | None:
     )
 
 
+def score_pole_flag(df: pd.DataFrame) -> PatternHit | None:
+    """Classic bull flag: sharp 8–30% pole, then a short, shallow, low-volume pullback.
+
+    Poles of 30%+ belong to ``high_tight_flag``. Setup when price coils just under the
+    flag high; trigger when today closes above it. Flag low is the invalidation level.
+    """
+    if len(df) < 60:
+        return None
+
+    prior = df.iloc[:-1].reset_index(drop=True)
+    last = df.iloc[-1]
+    price = float(last["close"])
+    if price <= 0:
+        return None
+
+    highs = prior["high"].to_numpy(dtype=float)
+    lows = prior["low"].to_numpy(dtype=float)
+    n = len(prior)
+
+    search_from = n - POLE_FLAG_MAX_FLAG_BARS - 1
+    top_pos = search_from + int(np.argmax(highs[search_from:]))
+    flag_bars = n - 1 - top_pos
+    if flag_bars < POLE_FLAG_MIN_FLAG_BARS:
+        return None
+
+    pole_from = max(0, top_pos - POLE_FLAG_MAX_POLE_BARS)
+    start_pos = pole_from + int(np.argmin(lows[pole_from : top_pos + 1]))
+    pole_bars = top_pos - start_pos
+    if pole_bars < 2:
+        return None
+
+    pole_low = lows[start_pos]
+    pole_high = highs[top_pos]
+    if pole_low <= 0:
+        return None
+    pole_pct = (pole_high - pole_low) / pole_low * 100.0
+    if not (POLE_FLAG_MIN_POLE_PCT <= pole_pct < POLE_FLAG_MAX_POLE_PCT):
+        return None
+    pole_pct_per_bar = pole_pct / pole_bars
+    if pole_pct_per_bar < POLE_FLAG_MIN_POLE_PCT_PER_BAR:
+        return None
+
+    flag = prior.iloc[top_pos + 1 :]
+    flag_high = float(flag["high"].max())
+    flag_low = float(flag["low"].min())
+    retrace = (pole_high - flag_low) / (pole_high - pole_low)
+    if retrace > POLE_FLAG_MAX_RETRACE:
+        return None
+    flag_depth_pct = (pole_high - flag_low) / pole_high * 100.0
+    if flag_depth_pct > POLE_FLAG_MAX_DEPTH_PCT:
+        return None
+
+    flag_closes = flag["close"].to_numpy(dtype=float)
+    slope = float(np.polyfit(np.arange(len(flag_closes)), flag_closes, 1)[0])
+    flag_slope_pct = slope / float(flag_closes.mean()) * 100.0
+    if flag_slope_pct > POLE_FLAG_MAX_FLAG_SLOPE_PCT:
+        return None
+
+    if price < flag_low:
+        return None
+    breakout = price > flag_high
+    if breakout and price > flag_high * (1.0 + POLE_FLAG_MAX_EXTENSION_PCT / 100.0):
+        return None
+    distance_pct = (flag_high - price) / flag_high * 100.0
+    if not breakout and distance_pct > POLE_FLAG_NEAR_PIVOT_PCT:
+        return None
+
+    sma50_val = float(sma(df["close"], 50).iloc[-1])
+    if price < sma50_val:
+        return None
+    sma20 = sma(df["close"], 20)
+    sma20_rising = float(sma20.iloc[-1]) > float(sma20.iloc[-6])
+
+    pole_vol = float(prior["volume"].iloc[start_pos + 1 : top_pos + 1].mean())
+    flag_vol = float(flag["volume"].mean())
+    base_vol = float(prior["volume"].iloc[max(0, start_pos - 50) : start_pos].mean())
+    vol_contract = pole_vol > 0 and flag_vol < pole_vol * 0.7
+    vol_easing = pole_vol > 0 and flag_vol < pole_vol * 0.85
+    pole_vol_expansion = base_vol > 0 and pole_vol >= base_vol * 1.3
+    breakout_vol = flag_vol > 0 and float(last["volume"]) >= flag_vol * 1.3
+
+    score = 30.0
+    score += min(20.0, pole_pct)
+    score += 5.0 if pole_pct_per_bar >= 2.5 else 0.0
+    score += 15.0 if retrace <= 0.382 else 8.0
+    score += 10.0 if vol_contract else 5.0 if vol_easing else 0.0
+    score += 5.0 if pole_vol_expansion else 0.0
+    score += 5.0 if flag_slope_pct <= 0 else 0.0
+    score += 5.0 if sma20_rising else 0.0
+    if breakout:
+        score += 10.0 if breakout_vol else 3.0
+    elif distance_pct <= 2.0:
+        score += 5.0
+
+    if not _meets_min("pole_flag", score):
+        return None
+
+    return PatternHit(
+        pattern_type="pole_flag",
+        score=round(min(score, 100.0), 1),
+        triggered_today=breakout,
+        setup_ready=not breakout,
+        details={
+            "stage": "breakout" if breakout else "flag",
+            "pole_pct": round(pole_pct, 1),
+            "pole_bars": pole_bars,
+            "pole_pct_per_bar": round(pole_pct_per_bar, 2),
+            "flag_bars": flag_bars,
+            "flag_depth_pct": round(flag_depth_pct, 1),
+            "flag_retrace_pct": round(retrace * 100, 1),
+            "flag_slope_pct_per_bar": round(flag_slope_pct, 2),
+            "flag_high": round(flag_high, 2),
+            "flag_low": round(flag_low, 2),
+            "distance_to_pivot_pct": round(distance_pct, 2),
+            "volume_contracting": vol_contract,
+            "pole_volume_expansion": pole_vol_expansion,
+            "breakout_volume": breakout_vol if breakout else None,
+            "sma20_rising": sma20_rising,
+            "stop_price": round(flag_low, 2),
+            "target_price": round(flag_high + (pole_high - pole_low), 2),
+            "pre_20d_return_pct": compute_pre_20d_return_pct(df),
+        },
+    )
+
+
 PATTERN_SCORERS = (
     score_vcp,
     score_high_tight_flag,
+    score_pole_flag,
     score_pocket_pivot,
     score_pocket_pivot_setup,
     score_inside_bar_cluster,

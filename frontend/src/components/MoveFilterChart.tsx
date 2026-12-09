@@ -14,6 +14,7 @@ import {
 } from "lightweight-charts";
 import { DarvasBoxPrimitive } from "@/components/DarvasBoxPrimitive";
 import type { CandlePoint } from "@/lib/api";
+import { addSmaOverlay } from "@/lib/chartSma";
 import { setDefaultChartVisibleRange } from "@/lib/chartTimeScale";
 import { computeDarvasBoxesForFilterMatches } from "@/lib/darvasBox";
 import { computeThreeGreenStreakBoxes } from "@/lib/candlePatterns";
@@ -303,6 +304,7 @@ export function MoveFilterChart({
 
     candleSeries.setData(candleData);
     candleSeries.setMarkers(buildMarkers(history, options));
+    addSmaOverlay(chart).setBars(candleData);
 
     for (const overlay of emaOverlays) {
       if (!overlay.enabled || overlay.period == null || !overlay.points.length) continue;

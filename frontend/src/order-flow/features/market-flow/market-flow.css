@@ -89,13 +89,9 @@
 
 /* ── The sectors rail ───────────────────────────────────────────────── */
 .mf-rail { min-width: 0; min-height: 0; border-right: 1px solid var(--flow-hair); }
-.mf-sectors.is-split { display: grid; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); height: 100%; }
-.mf-sectors__half { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; padding: 0 8px; }
-.mf-sectors__half::-webkit-scrollbar { display: none; }
-.mf-sectors__half.is-up { padding-bottom: 6px; }
-.mf-sectors__end { margin-top: auto; }
-.mf-sectors__half.is-up .mf-sectors__title { position: static; }
-.mf-sectors__half.is-down { padding-top: 6px; padding-bottom: 8px; }
+.mf-sectors.is-rail { display: grid; grid-template-rows: minmax(0, 1fr); height: 100%; }
+.mf-sectors__scroll { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; padding: 0 8px 8px; }
+.mf-sectors__scroll::-webkit-scrollbar { display: none; }
 .mf-sectors__title { position: sticky; top: 0; z-index: 1; display: flex; align-items: baseline; gap: 6px; padding: 10px 4px 6px; font-size: 12px; font-weight: 700; color: var(--text); background: var(--surface-raised); }
 .mf-sectors__title small { font-size: 11px; font-weight: 500; color: var(--text-muted); }
 .mf-spread { display: grid; gap: 4px; padding: 12px 4px 4px; }
@@ -1123,6 +1119,8 @@
 /* The segmented control: a macOS capsule, the chosen segment a raised pill that slides. */
 .ui-flow .ui-flow-universe { border-radius: 8px; }
 .ui-flow .ui-flow-feed { display: inline-flex; align-items: center; gap: 6px; }
+/* The actions take the bar's width so the bell can sit at its right end. */
+.ui-flow .ui-flow-pagebar .ui-pagebar__actions { flex: 1 1 auto; }
 
 /* Popovers: frosted, continuous corners, a soft deep shadow, a springy entrance. */
 .ui-flow :is(.mf-popup, .mf-more) {
@@ -1303,7 +1301,7 @@
 
 /* Notifications: the bell in the page bar and the pane of the session's triggers. */
 .ui-flow .mf-bell {
-  position: relative; display: grid; place-items: center; width: 36px; height: 36px; margin-left: 6px; flex: none;
+  position: relative; display: grid; place-items: center; width: 36px; height: 36px; margin-left: auto; flex: none;
   border: 1px solid var(--flow-hair); border-radius: 999px; background: transparent; color: var(--text);
 }
 .ui-flow .mf-bell:hover, .ui-flow .mf-bell[aria-expanded='true'] { background: color-mix(in srgb, var(--text) 8%, transparent); }
@@ -1313,7 +1311,7 @@
   color: var(--surface, #FFFFFF); background: var(--text);
 }
 .ui-flow .mf-signals {
-  position: fixed; left: 12px; bottom: 12px; z-index: 60; width: min(420px, calc(100vw - 24px));
+  position: fixed; right: 12px; bottom: 12px; z-index: 60; width: min(420px, calc(100vw - 24px));
   display: flex; flex-direction: column; gap: 10px; padding: 12px 14px;
   border: 1px solid var(--hairline, var(--flow-hair)); border-radius: var(--box-radius, 12px); background: var(--surface);
   box-shadow: 0 18px 48px color-mix(in srgb, #000000 32%, transparent);
@@ -1440,7 +1438,7 @@
 
 /* The sectors rail: no scrollbars, room for the names. */
 .ui-flow .mf-rail { background: color-mix(in srgb, var(--text) 1.5%, var(--surface-raised)); }
-.ui-flow .mf-sectors__half { padding: 0 10px; scrollbar-width: none; }
+.ui-flow .mf-sectors__scroll { padding: 0 10px 8px; scrollbar-width: none; }
 .ui-flow .mf-sectors__title { padding: 14px 6px 8px; background: transparent; }
 .ui-flow .mf-sectors__list { gap: 2px; }
 .ui-flow .mf-sector { min-height: 26px; padding: 3px 8px; border-radius: 6px; }

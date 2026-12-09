@@ -7,6 +7,7 @@ import {
   type CandlestickData,
   type HistogramData,
   type IChartApi,
+  type IPriceLine,
   type ISeriesApi,
   type LineData,
   type SeriesMarker,
@@ -15,10 +16,18 @@ import {
 import { VcpOverlayPrimitive } from "@/components/VcpOverlayPrimitive";
 import { DarvasBoxPrimitive } from "@/components/DarvasBoxPrimitive";
 import type { TimelineCandlePoint } from "@/lib/api";
+import { addSmaOverlay } from "@/lib/chartSma";
 import { applyChartVisibleRange, setChartVisibleRangeCentered, setDefaultChartVisibleRange } from "@/lib/chartTimeScale";
 import type { DarvasBox } from "@/lib/darvasBox";
 import { wildersRsiSeries } from "@/lib/indicators";
 import type { VcpOverlayData } from "@/lib/vcpOverlay";
+
+export interface ChartPriceLevel {
+  price: number;
+  title: string;
+  color: string;
+  dashed?: boolean;
+}
 
 export interface ChartNewsMarker {
   date: string;
@@ -48,6 +57,21 @@ interface TimelineStockChartProps {
   /** Wilder RSI pane under price/volume (default on). */
   showRsi?: boolean;
   rsiPeriod?: number;
+  /** Horizontal price lines across the chart (e.g. a trade plan's entry, stop and targets). */
+  priceLevels?: ChartPriceLevel[];
+}
+
+function drawPriceLevels(series: ISeriesApi<"Candlestick">, levels: ChartPriceLevel[]): IPriceLine[] {
+  return levels.map((level) =>
+    series.createPriceLine({
+      price: level.price,
+      color: level.color,
+      lineWidth: 1,
+      lineStyle: level.dashed ? LineStyle.Dashed : LineStyle.Solid,
+      axisLabelVisible: true,
+      title: level.title,
+    }),
+  );
 }
 
 function formatPrice(value: number) {
@@ -199,11 +223,16 @@ export function TimelineStockChart({
   extraMarkers = [],
   showRsi = true,
   rsiPeriod = 14,
+  priceLevels,
 }: TimelineStockChartProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const priceLinesRef = useRef<IPriceLine[]>([]);
+  const priceLevelsRef = useRef(priceLevels);
+  priceLevelsRef.current = priceLevels;
   const vcpPrimitiveRef = useRef<VcpOverlayPrimitive | null>(null);
   const darvasPrimitiveRef = useRef<DarvasBoxPrimitive | null>(null);
 
@@ -300,6 +329,9 @@ export function TimelineStockChart({
 
     candleSeries.setData(candleData);
     volumeSeries.setData(volumeData);
+    addSmaOverlay(chart).setBars(candleData);
+    candleSeriesRef.current = candleSeries;
+    priceLinesRef.current = drawPriceLevels(candleSeries, priceLevelsRef.current ?? []);
     candleSeries.setMarkers(
       buildHighlightMarker(highlightDate, selectedBar, highlightMovePct, extraMarkers),
     );
@@ -441,6 +473,8 @@ export function TimelineStockChart({
       window.removeEventListener("resize", resize);
       vcpPrimitiveRef.current = null;
       darvasPrimitiveRef.current = null;
+      candleSeriesRef.current = null;
+      priceLinesRef.current = [];
       chart.remove();
       chartRef.current = null;
     };
@@ -449,6 +483,13 @@ export function TimelineStockChart({
   useEffect(() => {
     vcpPrimitiveRef.current?.setOverlay(vcpOverlay ?? null);
   }, [vcpOverlay]);
+
+  useEffect(() => {
+    const series = candleSeriesRef.current;
+    if (!series) return;
+    for (const line of priceLinesRef.current) series.removePriceLine(line);
+    priceLinesRef.current = drawPriceLevels(series, priceLevels ?? []);
+  }, [priceLevels]);
 
   const shellClass = fillHeight
     ? "flex h-full min-h-0 flex-col rounded-lg border border-surface-border bg-surface-raised p-1.5"

@@ -9,6 +9,7 @@ import {
   type Time,
 } from "lightweight-charts";
 import type { ElliottWaveChartPayload } from "@/lib/api";
+import { addSmaOverlay } from "@/lib/chartSma";
 
 type Props = {
   data: ElliottWaveChartPayload | null;
@@ -92,15 +93,15 @@ export function WaveChartRenderer({ data, loading, showGuideLevels = false }: Pr
       wickUpColor: "#22c55e",
       wickDownColor: "#ef4444",
     });
-    candles.setData(
-      data.candles.map((c) => ({
-        time: c.date as Time,
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-      })),
-    );
+    const candleData = data.candles.map((c) => ({
+      time: c.date as Time,
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+    }));
+    candles.setData(candleData);
+    addSmaOverlay(chart).setBars(candleData);
 
     // Dim full ZigZag so labeled waves stay readable
     if (data.zigzag_path.length >= 2) {

@@ -55,7 +55,7 @@ export function FlowBoard({ flow, layout, status, focus: shared }: FlowBoardProp
     ? <FlowHalf key={`${side}:${flow.window}`} side={side} stocks={flow[side]} featured={flow.featured[side].slice(0, 2)} holding={flow.featured[side].length === 0 && flow.futures.pending > 0}
       floorPct={flow.floorPct} total={flow[side].length} />
     : <SkeletonHalf side={side} />);
-  const sectors = flow ? <FlowSectors sectors={flow.sectors} split={desktop} flow={desktop ? flow : undefined} /> : <div className="mf-sectors is-skeleton" aria-hidden="true" />;
+  const sectors = flow ? <FlowSectors sectors={flow.sectors} rail={desktop} flow={desktop ? flow : undefined} /> : <div className="mf-sectors is-skeleton" aria-hidden="true" />;
   const popup = flow ? <FlowPopup flow={flow} mode={desktop ? 'half' : 'sheet'} /> : null;
 
   if (desktop) {

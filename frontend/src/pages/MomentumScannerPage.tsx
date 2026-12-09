@@ -1,6 +1,6 @@
 import { ScannerReadingNote } from "@/components/ScannerReadingNote";
 import { TimelineDatePicker } from "@/components/TimelineDatePicker";
-import { TimelineStockChart } from "@/components/TimelineStockChart";
+import { TimelineStockChart, type ChartPriceLevel } from "@/components/TimelineStockChart";
 import {
   AdvancedButton,
   Clip,
@@ -34,6 +34,7 @@ import {
   type ScannerPatternId,
   type ScannerOdds,
   type ScannerPatternSignal,
+  type ScannerTradePlan,
   type ScannerScanMode,
   type StockFundamentals,
   type TimelineCandlePoint,
@@ -210,6 +211,7 @@ function scanDatesFromStatus(status: Awaited<ReturnType<typeof fetchScannerStatu
 const PATTERN_FILTER_LABELS: Record<ScannerPatternId, string> = {
   vcp: "VCP",
   high_tight_flag: "HTF",
+  pole_flag: "Pole & Flag",
   pocket_pivot: "Pocket Pivot",
   pocket_pivot_setup: "PP Setup",
   inside_bar_cluster: "Inside Bar",
@@ -299,6 +301,54 @@ function OddsCell({ odds }: { odds: ScannerOdds | null | undefined }) {
       <span className="text-emerald-300">↑{odds.up_pct.toFixed(0)}</span>
       <span className="text-rose-300">↓{odds.down_pct.toFixed(0)}</span>
     </span>
+  );
+}
+
+const PLAN_COLORS = { entry: "#38bdf8", stop: "#f87171", targets: ["#4ade80", "#16a34a"] } as const;
+
+function formatRupees(value: number): string {
+  return `₹${value.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+}
+
+function planPriceLevels(plan: ScannerTradePlan): ChartPriceLevel[] {
+  return [
+    { price: plan.entry, title: "Entry", color: PLAN_COLORS.entry, dashed: true },
+    { price: plan.stop, title: "Stop", color: PLAN_COLORS.stop },
+    ...plan.targets.map((t, i) => ({
+      price: t.price,
+      title: `T${i + 1}`,
+      color: PLAN_COLORS.targets[i] ?? PLAN_COLORS.targets[0],
+      dashed: true,
+    })),
+  ];
+}
+
+function TradePlanStrip({ plan }: { plan: ScannerTradePlan }) {
+  const gainPct = (price: number) => ((price - plan.entry) / plan.entry) * 100;
+  return (
+    <div className="flex shrink-0 flex-wrap items-baseline gap-x-4 gap-y-0.5 rounded-md border border-surface-border bg-surface/40 px-2 py-1 text-data-sm tabular-nums">
+      <span title={plan.entry_basis}>
+        <span className="text-slate-400">{plan.entry_type === "buy_stop" ? "Buy above " : "Entry "}</span>
+        <span className="font-mono text-sky-300">{formatRupees(plan.entry)}</span>
+      </span>
+      <span title={`${plan.stop_basis}; ${plan.risk_atr}×ATR (ATR ${formatRupees(plan.atr)})`}>
+        <span className="text-slate-400">Stop </span>
+        <span className="font-mono text-rose-300">{formatRupees(plan.stop)}</span>
+        <span className="text-slate-400"> −{plan.risk_pct.toFixed(1)}%</span>
+      </span>
+      {plan.targets.map((t, i) => (
+        <span key={t.basis} title={t.basis === "measured move" ? "Pole height added to the flag high" : `${t.r}× the risk above entry`}>
+          <span className="text-slate-400">T{i + 1} </span>
+          <span className="font-mono text-emerald-300">{formatRupees(t.price)}</span>
+          <span className="text-slate-400">
+            {" "}+{gainPct(t.price).toFixed(1)}% · {t.basis === "measured move" ? `measured ${t.r}R` : t.basis}
+          </span>
+        </span>
+      ))}
+      <span className="text-data-xs text-slate-500">
+        {plan.entry_basis} · stop {plan.stop_basis}
+      </span>
+    </div>
   );
 }
 
@@ -1180,6 +1230,10 @@ export function MomentumScannerPage() {
     [fundamentals],
   );
 
+  const selectedPlanLevels = useMemo(
+    () => (selectedRow?.plan ? planPriceLevels(selectedRow.plan) : undefined),
+    [selectedRow],
+  );
   const selectedWhy = useMemo(
     () => (selectedRow ? describeScannerWhy(selectedRow) : null),
     [selectedRow],
@@ -1699,6 +1753,7 @@ export function MomentumScannerPage() {
               ) : null}
             </details>
           ) : null}
+          {selectedRow?.plan ? <TradePlanStrip plan={selectedRow.plan} /> : null}
           {chartError && (
             <div className="flex shrink-0 items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-data-sm text-amber-100">
               <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
@@ -1720,6 +1775,7 @@ export function MomentumScannerPage() {
                 fillHeight
                 tailVisibleRange
                 vcpOverlay={vcpOverlay}
+                priceLevels={selectedPlanLevels}
               />
             </div>
           </div>
